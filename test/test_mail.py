@@ -93,6 +93,8 @@ class CommonTestsForMailxAndSendmail(object):
         # monkey patch to make it testable
         unattended_upgrade.REBOOT_REQUIRED_FILE = os.path.join(
             self.tempdir, "reboot-required")
+        unattended_upgrade.REBOOT_REQUIRED_PKGS_FILE = os.path.join(
+            self.tempdir, "reboot-required.pkgs")
         unattended_upgrade.MAIL_BINARY = "./no-mailx-binary-here"
         unattended_upgrade.SENDMAIL_BINARY = "./no-sendmail-binary-here"
         # setup mail
@@ -139,8 +141,27 @@ Debian-Security']
         with open(os.path.join(self.tempdir, "mail.txt"), "rb") as fp:
             mail_txt = fp.read().decode("utf-8")
         self.assertTrue("[reboot required]" in mail_txt)
+        self.assertIn(
+            "Warning: A reboot is required to complete this upgrade, "
+            "or a previous one.\n\n", mail_txt)
         self._verify_common_mail_content(mail_txt)
         self.assertTrue("Packages that were upgraded:\n 2vcard" in mail_txt)
+
+    def test_summary_mail_reboot_packages(self):
+        with open(unattended_upgrade.REBOOT_REQUIRED_FILE, "w") as fp:
+            fp.write("")
+        with open(unattended_upgrade.REBOOT_REQUIRED_PKGS_FILE, "w") as fp:
+            fp.write("linux-image\n\n  linux-image  \n libc6\n")
+        send_summary_mail(*self._return_mock_data())
+        with open(os.path.join(self.tempdir, "mail.txt"), "rb") as fp:
+            mail_txt = fp.read().decode("utf-8")
+        self.assertIn(
+            "Warning: A reboot is required to complete this upgrade, "
+            "or a previous one.\n\n", mail_txt)
+        self.assertIn(
+            "The following packages require a reboot:\n"
+            " linux-image libc6\n\n", mail_txt)
+        self.assertEqual(mail_txt.count("linux-image"), 2)
 
     def test_summary_mail_no_reboot(self):
         send_summary_mail(*self._return_mock_data())
