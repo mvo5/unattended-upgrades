@@ -396,7 +396,16 @@ class UnattendedUpgradesCache(apt.Cache):
         logging.info(_("Initial whitelist (%s): %s"),
                      "strict" if self.strict_whitelist else "not strict",
                      " ".join(self.whitelist))
-        apt.Cache.__init__(self, rootdir=rootdir)
+        if rootdir == "/":
+            # apt.Cache would read the apt config again and add every list
+            # entry (e.g. the DPkg hooks) a second time, but it would also
+            # create the partial dir for the downloads, which apt only
+            # creates on its own runs (e.g. with /var/cache/apt on tmpfs)
+            os.makedirs(os.path.join(apt_pkg.config.find_dir(
+                "Dir::Cache::archives"), "partial"), exist_ok=True)
+            apt.Cache.__init__(self)
+        else:
+            apt.Cache.__init__(self, rootdir=rootdir)
 
         # pre-heat lazy-loaded modules to avoid crash on python upgrade
         datetime.datetime.strptime("", "")
