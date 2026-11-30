@@ -2985,6 +2985,10 @@ def run(options: Options,
     if options.dry_run:
         logging.info("Option --dry-run given, *not* performing real actions")
         apt_pkg.config.set("Debug::pkgDPkgPM", "1")
+        # apt still runs the dpkg hooks with Debug::pkgDPkgPM
+        for hook in ("DPkg::Pre-Invoke", "DPkg::Pre-Install-Pkgs",
+                     "DPkg::Post-Invoke"):
+            apt_pkg.config.clear(hook)
 
     # do the install based on the new list of pkgs
     pkgs = [pkg.name for pkg in pkgs_to_upgrade]
