@@ -196,13 +196,16 @@ class UnattendedUpgradesShutdown():
         return self.shutdown_pending
 
     def start_iterations(self):
-        if not self.iter_timer_set:
-            try:
+        try:
+            # PrepareForShutdown() and the stop signal both get here, one
+            # periodic timer is enough
+            if not self.iter_timer_set:
                 GLib.timeout_add(self.wait_period * 1000, self.iter)
-                # schedule first iteration immediately
-                GLib.timeout_add(0, lambda: self.iter() and False)
-            except NameError:
-                pass
+                self.iter_timer_set = True
+            # schedule an iteration immediately
+            GLib.timeout_add(0, lambda: self.iter() and False)
+        except NameError:
+            pass
 
     def run_polling(self, signal_handler):
         logging.warning(

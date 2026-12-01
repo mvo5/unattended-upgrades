@@ -910,8 +910,10 @@ def reboot_required() -> bool:
 
 
 def signal_handler(signum: int, frame: object) -> None:
-    logging.warning("Signal %s received, will stop", signum)
     global SIGNAL_STOP_REQUEST
+    # unattended-upgrade-shutdown repeats the signal until the run ends
+    if not SIGNAL_STOP_REQUEST:
+        logging.warning("Signal %s received, will stop", signum)
     SIGNAL_STOP_REQUEST = True
 
 
