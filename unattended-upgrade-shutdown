@@ -54,6 +54,10 @@ from optparse import OptionParser, Values
 from gettext import gettext as _
 from threading import Event
 
+# written by unattended-upgrade while upgrades marked
+# Defer-Install-To-Shutdown are pending
+DEFERRED_MARKER_FILE = "/var/run/unattended-upgrades-apply-on-shutdown"
+
 try:
     import apt_pkg
 except Exception:
@@ -303,8 +307,9 @@ class UnattendedUpgradesShutdown():
                 not self.options.stop_only
                 and not self.stop_signal_received.is_set()
                 and self.apt_pkg_reinit_done
-                and apt_pkg.config.find_b(
-                    "Unattended-Upgrade::InstallOnShutdown", False))
+                and (apt_pkg.config.find_b(
+                    "Unattended-Upgrade::InstallOnShutdown", False)
+                    or os.path.exists(DEFERRED_MARKER_FILE)))
             if self.on_shutdown_mode:
                 env = os.environ.copy()
                 env["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"] = "1"
