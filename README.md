@@ -289,6 +289,15 @@ Supported Options Reference
  InhibitDelayMaxSec=30min
  ```
 
+ Upgrades to a version that carries the `Defer-Install-To-Shutdown: yes`
+ field in the archive (e.g. driver libraries that must match the kernel
+ module loaded at boot) are kept back by the regular runs and installed
+ on shutdown even when this option is false, together with any other
+ pending upgrade. The `--download-only` run of apt-daily downloads them
+ in advance. While they are pending,
+ `/var/run/unattended-upgrades-apply-on-shutdown` exists and the log
+ reports them as kept back to be upgraded on the next shutdown.
+
 * `Unattended-Upgrade::MinBatteryLevel` - percentage or "ac-only" (default:"40")
  
  The average charge of the batteries, in percent, needed to upgrade

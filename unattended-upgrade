@@ -96,6 +96,10 @@ REBOOT_REQUIRED_FILE = "/var/run/reboot-required"
 REBOOT_REQUIRED_PKGS_FILE = "/var/run/reboot-required.pkgs"
 KEPT_PACKAGES_FILE = "var/lib/unattended-upgrades/kept-back"
 KEPT_PACKAGES_MAILED_FILE = "var/lib/unattended-upgrades/kept-back-mailed"
+# set while upgrades marked Defer-Install-To-Shutdown are pending, it makes
+# unattended-upgrade-shutdown install them on the next shutdown
+DEFERRED_MARKER_FILE = "var/run/unattended-upgrades-apply-on-shutdown"
+DEFER_INSTALL_FIELD = "Defer-Install-To-Shutdown"
 MAIL_BINARY = "/usr/bin/mail"
 SENDMAIL_BINARY = "/usr/sbin/sendmail"
 USERS = "/usr/bin/users"
@@ -378,8 +382,17 @@ class PluginManager:
 
 class UnattendedUpgradesCache(apt.Cache):
 
-    def __init__(self, rootdir: str) -> None:
+    def __init__(self, rootdir: str, defer_install: bool = False,
+                 deferred_marker: str | None = None) -> None:
         self._cached_candidate_pkgnames: set[str] = set()
+        # keep the installed version of the packages whose candidate is
+        # marked Defer-Install-To-Shutdown, they are installed on shutdown
+        self.defer_install = defer_install
+        self.deferred_marker = deferred_marker
+        # {package full name: deferred candidate version}, found on the
+        # first open(), the lists do not change while the cache is reopened
+        self.deferred_versions: dict[str, str] | None = None
+        self.deferred: list[tuple[apt_pkg.Package, apt_pkg.Version]] = []
 
         self.allowed_origins = get_allowed_origins()
         logging.info(_("Allowed origins are: %s"),
@@ -447,11 +460,10 @@ class UnattendedUpgradesCache(apt.Cache):
         for pkg in self:
             better_version = self.find_better_version(pkg)
             if better_version:
-                logging.info(self.kept_package_excuse(pkg._pkg,
-                                                      self.blacklist,
-                                                      self.whitelist,
-                                                      self.strict_whitelist,
-                                                      better_version))
+                logging.info(self.kept_package_excuse(
+                    pkg._pkg, self.blacklist, self.whitelist,
+                    self.strict_whitelist, better_version,
+                    self.defer_install and self.is_deferred(pkg._pkg)))
                 kept_packages.add(pkg, better_version, self)
         return kept_packages
 
@@ -459,7 +471,8 @@ class UnattendedUpgradesCache(apt.Cache):
                             blacklist: list[str],
                             whitelist: list[str],
                             strict_whitelist: bool,
-                            better_version: apt.package.Version
+                            better_version: apt.package.Version,
+                            deferred: bool = False,
                             ) -> str:
         """ Log the excuse the package is kept back for """
         if pkg.selected_state == apt_pkg.SELSTATE_HOLD:
@@ -477,6 +490,9 @@ class UnattendedUpgradesCache(apt.Cache):
                 % pkg.name)
         elif not any([o.trusted for o in better_version.origins]):
             return _("Package %s's origin is not trusted.") % pkg.name
+        elif deferred:
+            return (_("Package %s is kept back to be upgraded on the next "
+                      "shutdown.") % pkg.name)
         return (_("Package %s is kept back because a related package"
                   " is kept back or due to local apt_preferences(5).")
                 % pkg.name)
@@ -563,6 +579,81 @@ class UnattendedUpgradesCache(apt.Cache):
         apt.Cache.open(self, progress)
         # apply pinning generated from unattended-upgrades configuration
         self.apply_pinning(self.pinning_from_config())
+        if self.deferred_versions is None:
+            self.deferred_versions = self.find_deferred_versions()
+        self.deferred = self.pending_deferred_pkgs(self.deferred_versions)
+        self.update_deferred_marker()
+        self.keep_deferred_pkgs()
+
+    def clear(self) -> None:
+        apt.Cache.clear(self)
+        # the depcache init resets the candidates
+        self.keep_deferred_pkgs()
+
+    def find_deferred_versions(self) -> dict[str, str]:
+        """ Candidates of the installed packages that are marked to be
+            installed on shutdown
+        """
+        deferred = {}
+        policy = self._depcache.policy
+        records = apt_pkg.PackageRecords(self._cache)
+        for pkg in self._cache.packages:
+            installed = pkg.current_ver
+            if (installed is None
+                    or pkg.selected_state == apt_pkg.SELSTATE_HOLD):
+                continue
+            # the policy already knows the pins of the configuration
+            candidate = policy.get_candidate_ver(pkg)  # type: ignore
+            if candidate is None or candidate.id == installed.id:
+                continue
+            records.lookup(candidate.file_list[0])
+            section = apt_pkg.TagSection(records.record)
+            if section.get(DEFER_INSTALL_FIELD, "").lower() == "yes":
+                logging.debug("%s %s is deferred to shutdown",
+                              pkg.get_fullname(), candidate.ver_str)
+                deferred[pkg.get_fullname()] = candidate.ver_str
+        return deferred
+
+    def pending_deferred_pkgs(self, deferred_versions: dict[str, str]
+                              ) -> list[tuple[apt_pkg.Package,
+                                              apt_pkg.Version]]:
+        """ The deferred packages not upgraded yet, with their installed
+            version
+        """
+        pending = []
+        for name, version in deferred_versions.items():
+            try:
+                pkg = self._cache[name]
+            except KeyError:
+                continue
+            installed = pkg.current_ver
+            if (installed is not None
+                    and apt_pkg.version_compare(installed.ver_str,
+                                                version) < 0):
+                pending.append((pkg, installed))
+        return pending
+
+    def keep_deferred_pkgs(self) -> None:
+        if self.defer_install:
+            for pkg, installed in self.deferred:
+                self._depcache.set_candidate_ver(pkg, installed)
+
+    def is_deferred(self, pkg: apt_pkg.Package) -> bool:
+        return any(p.id == pkg.id for p, _installed in self.deferred)
+
+    def update_deferred_marker(self) -> None:
+        if self.deferred_marker is None:
+            return
+        try:
+            if self.deferred:
+                os.makedirs(os.path.dirname(self.deferred_marker),
+                            exist_ok=True)
+                with open(self.deferred_marker, "w"):
+                    pass
+            elif os.path.exists(self.deferred_marker):
+                os.unlink(self.deferred_marker)
+        except OSError as e:
+            logging.error("Could not update %s: %s", self.deferred_marker, e)
 
     def adjust_candidate(self, pkg: apt.Package) -> bool:
         """ Adjust origin and return True if adjustment took place
@@ -2835,9 +2926,20 @@ def run(options: Options,
         return UnattendedUpgradesResult(
             False, _("Lock could not be acquired"))
 
+    # the upgrades marked Defer-Install-To-Shutdown are only installed by
+    # unattended-upgrade-shutdown, the other runs download them
+    defer_install = (
+        "UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN" not in os.environ
+        and not install_on_shutdown
+        and not options.download_only)
+    deferred_marker = (None if options.dry_run
+                       else os.path.join(rootdir, DEFERRED_MARKER_FILE))
+
     # get a cache
     try:
-        cache = UnattendedUpgradesCache(rootdir=rootdir)
+        cache = UnattendedUpgradesCache(rootdir=rootdir,
+                                        defer_install=defer_install,
+                                        deferred_marker=deferred_marker)
     except SystemError as error:
         print(_("Apt returned an error, exiting"))
         print(_("error message: %s") % error)
