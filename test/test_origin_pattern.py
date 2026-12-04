@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import unittest
+from unittest.mock import Mock
 
 import apt_pkg
 
@@ -178,6 +179,7 @@ class TestOriginPatern(TestBase):
         pkg.candidate.origins = [self._get_mock_origin("Ubuntu"),
                                  self._get_mock_origin(aorigin="Google, Inc.",
                                                        archive="stable")]
+        pkg.candidate._cand = Mock(file_list=[(o, 0) for o in pkg.candidate.origins])
         pkg.candidate.record = {}
         return pkg
 
