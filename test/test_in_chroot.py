@@ -235,16 +235,16 @@ class TestUnattendedUpgrade(TestBase):
         # print(logfile)
         if not re.search("Packages that will be upgraded:.*%s" % needle_pkg,
                          logfile):
-            logging.warn(
+            logging.warning(
                 "Can not find expected %s upgrade in log" % needle_pkg)
             return False
         if "ERROR Installing the upgrades failed" in logfile:
-            logging.warn("Got a ERROR in the logfile")
+            logging.warning("Got a ERROR in the logfile")
             return False
         dpkg_log = os.path.join(target, "var/log/unattended-upgrades/*-dpkg*.log")
         dpkg_logfile = open(glob.glob(dpkg_log)[0]).read()
         if not "Preparing to replace %s" % needle_pkg in dpkg_logfile:
-            logging.warn("Did not find %s upgrade in %s" % (dpkg_log, needle_pkg))
+            logging.warning("Did not find %s upgrade in %s" % (dpkg_log, needle_pkg))
             return False
         # print(dpkg_logfile)
         return True
