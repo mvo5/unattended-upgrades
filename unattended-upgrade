@@ -429,9 +429,17 @@ class UnattendedUpgradesCache(apt.Cache):
             logging.debug(
                 "Package %s has a higher version available, checking if it is "
                 "from an allowed origin and is not pinned down.", pkg.name)
+            original_priorities = getattr(
+                self, "_original_policy_priorities", {}).get(pkg.name)
+            if original_priorities is not None:
+                installed_priority, version_priorities = original_priorities
+            else:
+                installed_priority = installed.policy_priority
+                version_priorities = {}
             for v in pkg.versions:
                 if installed < v \
-                   and installed.policy_priority <= v.policy_priority \
+                   and installed_priority <= version_priorities.get(
+                       v.version, v.policy_priority) \
                    and is_in_allowed_origin(v, self.allowed_origins):
                     return v
         return None
@@ -559,8 +567,22 @@ class UnattendedUpgradesCache(apt.Cache):
                 policy.set_priority(pkg_files[pin.id],  # type: ignore
                                     pin.priority)
 
+    def snapshot_policy_priorities(self) -> None:
+        priorities: dict[str, tuple[int | None, dict[str, int]]] = {}
+        for pkg in self:
+            installed_priority = (
+                pkg.installed.policy_priority if pkg.installed is not None
+                else None)
+            version_priorities = {
+                version.version: version.policy_priority
+                for version in pkg.versions
+            }
+            priorities[pkg.name] = (installed_priority, version_priorities)
+        self._original_policy_priorities = priorities
+
     def open(self, progress: apt.progress.base.OpProgress | None = None) -> None:
         apt.Cache.open(self, progress)
+        self.snapshot_policy_priorities()
         # apply pinning generated from unattended-upgrades configuration
         self.apply_pinning(self.pinning_from_config())
 
