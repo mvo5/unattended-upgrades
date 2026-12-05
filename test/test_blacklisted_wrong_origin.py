@@ -22,7 +22,7 @@ class TestBlacklistedWrongOrigin(TestBase):
         pkg.is_upgradable = True
         pkg.candidate = Mock()
         pkg.candidate.policy_priority = 500
-        pkg.candidate.origins = [origin]
+        pkg.candidate._cand.file_list = [(origin, 0)]
         pkg.versions = [pkg.candidate]
 
         cache = Mock()

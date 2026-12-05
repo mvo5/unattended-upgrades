@@ -1467,8 +1467,10 @@ def is_allowed_origin(origin: apt.package.Origin | apt_pkg.PackageFile,
 def is_in_allowed_origin(ver: apt.package.Version, allowed_origins: list[str]) -> bool:
     if not ver:
         return False
-    for origin in ver.origins:
-        if is_allowed_origin(origin, allowed_origins):
+    # Version.origins also resolves each index file to check its trust.
+    # Origin patterns use only the release fields on the package file.
+    for pkg_file, _index in ver._cand.file_list:
+        if is_allowed_origin(pkg_file, allowed_origins):
             return True
     return False
 
