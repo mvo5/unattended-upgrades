@@ -1816,6 +1816,13 @@ def conffile_prompt(destFile: str, prefix: str = "") -> bool:
         # trigger a conffile prompt
         if pkg_md5sum == md5:
             continue
+        # dpkg does not prompt if the local file is already the new one;
+        # not for empty content, also returned when the deb is unreadable,
+        # nor for moved conffiles
+        if (pkg_md5sum == current_md5 and pkg_md5sum != md5sum(b"")
+                and new_conf_file == conf_file):
+            logging.debug("conffile %s is already the new one" % conf_file)
+            continue
         # if we made it to this point:
         #  current_md5 != pkg_md5sum != md5
         # and that will trigger a conffile prompt, we can

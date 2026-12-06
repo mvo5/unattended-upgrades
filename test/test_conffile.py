@@ -5,6 +5,7 @@ import logging
 import unittest
 from unittest.mock import patch
 
+import apt_inst
 import apt_pkg
 
 import unattended_upgrade
@@ -34,6 +35,42 @@ No really.
         # conf-test 0.9 is installed, 1.1 gets installed
         # they both have different config files
         test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
+                        "conffile prompt detection incorrect")
+
+    def write_root_file_from_deb(self, path, deb, member):
+        content = apt_inst.DebFile(deb).data.extractdata(member)
+        with open(self.rootdir + path, "wb") as fp:
+            fp.write(content)
+
+    def test_no_prompt_when_conffile_is_already_the_new_one(self):
+        # the local file was changed to the content of the new version,
+        # dpkg keeps it without a prompt
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        self.write_root_file_from_deb(
+            "/etc/configuration-file", test_pkg, "etc/configuration-file")
+        self.assertFalse(conffile_prompt(test_pkg, prefix=self.rootdir),
+                         "conffile prompt detection incorrect")
+
+    def test_prompt_for_empty_conffile_and_unreadable_deb(self):
+        # get_md5sum_for_file_in_deb() hashes empty content when it cannot
+        # read the deb, that must still count as a prompt
+        with open(os.path.join(self.rootdir, "etc/configuration-file"),
+                  "wb"):
+            pass
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        with patch.object(unattended_upgrade, "get_md5sum_for_file_in_deb",
+                          return_value=unattended_upgrade.md5sum(b"")):
+            self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
+                            "conffile prompt detection incorrect")
+
+    def test_prompt_on_moves_when_old_file_is_the_new_content(self):
+        # /etc/configuration-file becomes /etc/configuration-file/
+        # configuration-file, dpkg checks the new path, not the old file
+        test_pkg = os.path.join(self.packagedir, "test-package_1.2_all.deb")
+        self.write_root_file_from_deb(
+            "/etc/configuration-file", test_pkg,
+            "etc/configuration-file/configuration-file")
         self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
                         "conffile prompt detection incorrect")
 
