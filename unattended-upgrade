@@ -1299,11 +1299,12 @@ def conffile_prompt_blacklist(fetcher: apt_pkg.Acquire,
         logging.debug("dpkg is configured not to cause conffile prompts")
         return []
     blacklist: list[str] = []
+    diversions = get_dpkg_diversions()
     for item in fetcher.items:
         if not is_deb(item.destfile):
             logging.debug("%s is not a .deb file" % item)
             continue
-        if not conffile_prompt(item.destfile):
+        if not conffile_prompt(item.destfile, diversions=diversions):
             continue
         pkg_name = pkgname_from_deb(item.destfile)
         # print to stdout to ensure that this message is part of
@@ -1731,8 +1732,64 @@ def map_conf_file(conf_file: str,
         return None
 
 
+def dpkg_admindir() -> str:
+    return os.path.dirname(apt_pkg.config.find("Dir::State::status"))
+
+
+def run_dpkg_divert(args: list[str]) -> str:
+    """Run dpkg-divert on the dpkg admin dir of apt and return its output
+
+    dpkg-divert also parses the dpkg status and warns about it on stderr,
+    keep that out of the output of unattended-upgrade.
+    """
+    res = subprocess.run(
+        ["dpkg-divert", "--admindir", dpkg_admindir()] + args,
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        universal_newlines=True, errors="surrogateescape")
+    if res.returncode != 0:
+        raise OSError(res.stderr.strip() or "dpkg-divert exited with %s"
+                      % res.returncode)
+    if res.stderr:
+        logging.debug("dpkg-divert: %s", res.stderr.strip())
+    return res.stdout
+
+
+def get_dpkg_diversions() -> str:
+    """Return the output of "dpkg-divert --list", empty on errors
+
+    The output is only used to find the paths that may be diverted,
+    dpkg_conffile_path() asks dpkg-divert about each of them.
+    """
+    try:
+        return run_dpkg_divert(["--list"])
+    except OSError as e:
+        logging.warning("cannot list the dpkg diversions: %s", e)
+        return ""
+
+
+def dpkg_conffile_path(conf_file: str, pkgname: str, diversions: str) -> str:
+    """Return the file dpkg compares for the conffile conf_file of pkgname
+
+    Like dpkg, use the diverted file unless pkgname owns the diversion.
+    """
+    if conf_file not in diversions:
+        return conf_file
+    try:
+        owner = run_dpkg_divert(["--listpackage", conf_file]).rstrip("\n")
+        # owner is "LOCAL" for local diversions
+        if not owner or owner == pkgname:
+            return conf_file
+        truename = run_dpkg_divert(["--truename", conf_file]).rstrip("\n")
+    except OSError as e:
+        logging.warning("cannot check the diversion of %s: %s", conf_file, e)
+        return conf_file
+    logging.debug("conffile %s is diverted to %s", conf_file, truename)
+    return truename
+
+
 # prefix is *only* needed for the build-in tests
-def conffile_prompt(destFile: str, prefix: str = "") -> bool:
+def conffile_prompt(destFile: str, prefix: str = "",
+                    diversions: str | None = None) -> bool:
     logging.debug("check_conffile_prompt(%s)" % destFile)
     pkgname = pkgname_from_deb(destFile)
 
@@ -1765,6 +1822,8 @@ def conffile_prompt(destFile: str, prefix: str = "") -> bool:
         logging.debug("No conffiles in deb %s (%s)" % (destFile, e))
     if not pkg_conffiles:
         return False
+    if diversions is None:
+        diversions = get_dpkg_diversions()
 
     # Conffiles:
     #  /etc/bash_completion.d/m-a c7780fab6b14d75ca54e11e992a6c11c
@@ -1800,7 +1859,8 @@ def conffile_prompt(destFile: str, prefix: str = "") -> bool:
         # test against the installed file, if the local file got deleted
         # by the admin thats ok but it may still trigger a conffile prompt
         # (see debian #788049)
-        current_md5 = get_md5sum_for_file_installed(conf_file, prefix)
+        current_md5 = get_md5sum_for_file_installed(
+            dpkg_conffile_path(conf_file, pkgname, diversions), prefix)
         logging.debug("current md5: %s" % current_md5)
 
         # hashes are the same, no conffile prompt
@@ -1829,7 +1889,8 @@ def conffile_prompt(destFile: str, prefix: str = "") -> bool:
                 continue
             old_conf_file = map_conf_file(conf_file, dpkg_status_conffiles)
             if not old_conf_file:
-                current_md5 = get_md5sum_for_file_installed(conf_file, prefix)
+                current_md5 = get_md5sum_for_file_installed(
+                    dpkg_conffile_path(conf_file, pkgname, diversions), prefix)
                 # no file on disk, no prompt: skip reading the deb
                 if current_md5 == "":
                     continue
