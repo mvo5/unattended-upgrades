@@ -3,12 +3,17 @@
 from __future__ import annotations
 
 import logging
+import os
 import unittest
+from unittest.mock import Mock, PropertyMock, patch
 
+import apt
 import apt_pkg
 
 import unattended_upgrade
 from unattended_upgrade import (
+    KeptPkgs,
+    UnattendedUpgradesCache,
     check_changes_for_sanity,
     is_in_allowed_origin,
     get_distro_codename,
@@ -211,6 +216,92 @@ class TestOriginPatern(TestBase):
             li = unattended_upgrade.get_allowed_origins_legacy()
             self.assertEqual(len(li), 1)
             self.assertEqual(li[0], "o=%s,a=%s" % (distro_id, distro_codename))
+
+    def test_is_in_allowed_origin_uses_package_files(self):
+        self.mock_allowed_origins("o=Ubuntu,a=lucid-security")
+        rootdir = self.make_fake_aptroot(os.path.join(self.testdir, "root.rewind"))
+        cache = UnattendedUpgradesCache(rootdir=rootdir)
+        pkg = cache["test-package"]
+        ver = pkg.versions["2.0"]
+        cand = pkg.candidate
+        self.assertIsNotNone(cand)
+
+        with patch.object(
+            apt.package.Version,
+            "origins",
+            new_callable=PropertyMock,
+            side_effect=AssertionError("Version.origins should not be accessed"),
+        ):
+            self.assertTrue(
+                is_in_allowed_origin(ver, ["o=Ubuntu,a=lucid-security"]))
+            self.assertFalse(
+                is_in_allowed_origin(cand, ["o=Ubuntu,a=lucid-security"]))
+            self.assertFalse(is_in_allowed_origin(ver, ["o=Debian"]))
+            kept = KeptPkgs(set)
+            kept.add(pkg, ver, cache)
+
+        self.assertEqual(kept["Ubuntu lucid-security"], {"test-package"})
+        self.assertEqual(kept.versions["test-package"], ver.version)
+
+    def test_is_in_allowed_origin_falls_back_to_origins(self):
+        origin = self._get_mock_origin("Ubuntu", archive="lucid-security")
+        no_cand = MockCandidate()
+        no_cand.origins = [origin]
+
+        none_cand = MockCandidate()
+        none_cand._cand = None
+        none_cand.origins = [origin]
+
+        mock_cand = MockCandidate()
+        mock_cand._cand = Mock()
+        mock_cand.origins = [origin]
+
+        cache = self._get_mock_cache()
+        cache.allowed_origins = ["o=Ubuntu,a=lucid-security"]
+
+        for idx, ver in enumerate((no_cand, none_cand, mock_cand)):
+            ver.version = "1.%d" % idx
+            self.assertTrue(
+                is_in_allowed_origin(ver, ["o=Ubuntu,a=lucid-security"]))
+            self.assertFalse(is_in_allowed_origin(ver, ["o=Debian"]))
+            pkg = self._get_mock_package("pkg-%d" % idx)
+            kept = KeptPkgs(set)
+            kept.add(pkg, ver, cache)
+            self.assertEqual(kept["Ubuntu lucid-security"], {pkg.name})
+            self.assertEqual(kept.versions[pkg.name], ver.version)
+
+    def test_adjust_candidate_skips_origins_without_debug(self):
+        root_logger = logging.getLogger()
+        old_level = root_logger.level
+        root_logger.setLevel(logging.INFO)
+        self.addCleanup(root_logger.setLevel, old_level)
+
+        class FakeVersion:
+            def __init__(self, ver_num, origin):
+                self.ver_num = ver_num
+                cand = Mock(spec=apt_pkg.Version)
+                cand.file_list = [(origin, 0)]
+                self._cand = cand
+
+            def __lt__(self, other):
+                return self.ver_num < other.ver_num
+
+            @property
+            def origins(self):
+                raise AssertionError("origins should not be accessed")
+
+        high = FakeVersion(2, self._get_mock_origin("Other"))
+        low = FakeVersion(1, self._get_mock_origin("Ubuntu"))
+
+        pkg = Mock()
+        pkg.versions = [high, low]
+        pkg.candidate = high
+
+        cache = object.__new__(UnattendedUpgradesCache)
+        cache.allowed_origins = ["o=Ubuntu"]
+
+        self.assertTrue(cache.adjust_candidate(pkg))
+        self.assertIs(pkg.candidate, low)
 
 
 if __name__ == "__main__":
