@@ -208,9 +208,10 @@ Supported Options Reference
  
  No packages that match the regular expressions in this list will be
  marked for upgrade. If a package A has a blacklisted package B as a
- dependency then both packages A and B will not be upgraded. Note
- that it's a list of regular expressions, so you may need to escape special
- characters like "+" as "\\+".
+ dependency then both packages A and B will not be upgraded. The
+ entries are Python regular expressions, not shell globs like `*vim*`,
+ and they are matched from the start of the package name. Special
+ characters like `+` must be escaped as `\+`.
  
  Example: Any package with the "vim" prefix, including `vim` and `vim-doc`.
  ```
@@ -229,7 +230,9 @@ Supported Options Reference
 * `Unattended-Upgrade::Package-Whitelist` - list of regular expressions
  
  Only packages that match the regular expressions in this list will be
- marked for upgrade. By default dependencies of whitelisted packages
+ marked for upgrade. They are matched like the ones of
+ `Unattended-Upgrade::Package-Blacklist`, so `bash` would also match
+ `bash-completion`. By default dependencies of whitelisted packages
  are allowed. This can be changed to only ever allow whitelisted
  packages with the `Unattended-Upgrade::Package-Whitelist-Strict`
  boolean option.
@@ -237,10 +240,10 @@ Supported Options Reference
  packages covered by the whitelist will still not be upgraded nor will be
  installed or upgraded as dependencies of whitelisted packages.
 
- Example:
+ Example: Only the exact `bash` package, with its dependencies.
  ```
  Unattended-Upgrade::Package-Whitelist {
-     "bash";
+     "bash$";
  };
  ```
 
