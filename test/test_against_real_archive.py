@@ -58,7 +58,7 @@ class TestAgainstRealArchive(TestBase):
             log = fp.read()
         # check that stuff worked
         self.assertFalse(" ERROR " in log, log)
-        # check if we actually have the expected ugprade in it
+        # check if we actually have the expected upgrade in it
         self.assertTrue(re.search("INFO Packages that will be upgraded:.*awstats", log))
         # apt-doc has a higher version in -updates than in -security
         # and no other dependencies so its a perfect test

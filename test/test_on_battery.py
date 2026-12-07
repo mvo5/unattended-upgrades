@@ -35,7 +35,7 @@ class TestOnBattery(TestBase):
                           os.path.join(self.tempdir, "power_supply")):
             ret = unattended_upgrade.main(options, rootdir=self.rootdir)
         self.assertEqual(ret, 1)
-        # read the log to see what happend
+        # read the log to see what happened
         with open(self.log) as f:
             needle = "System is on battery power, stopping"
             haystack = f.read()

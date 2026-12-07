@@ -85,7 +85,7 @@ import distro_info
 # "DeprecationWarning: This process (pid=3710789) is multi-threaded,
 #  use of fork() may lead to deadlocks in the child."
 # because nothing u-u/pyhton-apt/apt are not using threading but
-# this is not useful to our users so supress it.
+# this is not useful to our users so suppress it.
 if not sys.warnoptions:
     import warnings
     warnings.filterwarnings("ignore", category=DeprecationWarning)
@@ -232,7 +232,7 @@ class PluginDataPostrun(dict):
     def plugin_api(self) -> str:
         """The API for the plugin interface.
 
-        Major versions break compatiblity, minor versions only add fields.
+        Major versions break compatibility, minor versions only add fields.
         """
         return self["plugin_api"]
 
@@ -1077,7 +1077,7 @@ def should_stop() -> bool:
 
 
 def substitute(line: str) -> str:
-    """ substitude known mappings and return a new string
+    """ substitute known mappings and return a new string
 
     Currently supported: ${distro_id}, ${distro_codename} and
     ${distro_release}
@@ -1159,7 +1159,7 @@ def get_allowed_origins_legacy() -> list[str]:
     key = "Unattended-Upgrade::Allowed-Origins"
     try:
         for s in apt_pkg.config.value_list(key):
-            # if there is a ":" use that as seperator, else use spaces
+            # if there is a ":" use that as separator, else use spaces
             if re.findall(r'(?<!\\):', s):
                 (distro_id, distro_codename) = re.split(r'(?<!\\):', s)
             else:
@@ -1698,7 +1698,7 @@ def get_md5sum_for_file_installed(conf_file: str, prefix: str) -> str:
         with open(prefix + conf_file, 'rb') as fb:
             return md5sum(fb)
     except IsADirectoryError:
-        # the package replaces a directory wih a configuration file
+        # the package replaces a directory with a configuration file
         #
         # if the package changed this way it is safe to assume that
         # the transition happens without showing a prompt but if the admin
@@ -1708,7 +1708,7 @@ def get_md5sum_for_file_installed(conf_file: str, prefix: str) -> str:
                       % conf_file)
         return "dir"
     except FileNotFoundError:
-        # if the local file got deleted by the admin thats ok but it may still
+        # if the local file got deleted by the admin that's ok but it may still
         # trigger a conffile promp (see debian #788049)
         logging.debug("conffile %s is missing on the system" % conf_file)
         return ""
@@ -1798,7 +1798,7 @@ def conffile_prompt(destFile: str, prefix: str = "") -> bool:
         dpkg_status_conffiles[conf_file] = md5
 
         # test against the installed file, if the local file got deleted
-        # by the admin thats ok but it may still trigger a conffile prompt
+        # by the admin that's ok but it may still trigger a conffile prompt
         # (see debian #788049)
         current_md5 = get_md5sum_for_file_installed(conf_file, prefix)
         logging.debug("current md5: %s" % current_md5)
@@ -2818,7 +2818,7 @@ def run(options: Options,
             "Unattended-Upgrade::InstallOnShutdown", False))
 
     # check if the journal is dirty and if so, take emergency action
-    # the alternative is to leave the system potentially unsecure until
+    # the alternative is to leave the system potentially insecure until
     # the user comes in and fixes
     if is_dpkg_journal_dirty() and \
        apt_pkg.config.find_b("Unattended-Upgrade::AutoFixInterruptedDpkg",
@@ -3041,7 +3041,7 @@ def run(options: Options,
                 return nothing_to_do_result()
             logging.info(_("Packages that were upgraded: %s"),
                          " ".join(pkgs))
-    # Was the overall run succesful: only if everything installed
+    # Was the overall run successful: only if everything installed
     # fine and nothing was held back because of a conffile prompt.
     logging.debug("kernel_pkgs_remove_success: %s" % kernel_pkgs_remove_success)
     logging.debug("pkg_install_success: %s", pkg_install_success)
@@ -3135,7 +3135,7 @@ if __name__ == "__main__":
     # this ensures the commandline is logged in /var/log/apt/history.log
     apt_pkg.config.set("Commandline::AsString", " ".join(sys.argv))
 
-    # COMPAT with the mispelling
+    # COMPAT with the misspelling
     minimal_steps_default = (
         apt_pkg.config.find_b("Unattended-Upgrades::MinimalSteps", True)
         and apt_pkg.config.find_b("Unattended-Upgrade::MinimalSteps", True))

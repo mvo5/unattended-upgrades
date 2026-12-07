@@ -299,7 +299,7 @@ class MailxTestCase(CommonTestsForMailxAndSendmail, TestBase):
         CommonTestsForMailxAndSendmail._verify_common_mail_content(
             self, mail_txt)
         # setting this header with mailx is not possible so ensure
-        # we don't accidently try
+        # we don't accidentally try
         self.assertFalse('text/plain; charset="utf-8"' in mail_txt)
 
 
