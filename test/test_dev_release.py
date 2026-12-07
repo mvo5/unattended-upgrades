@@ -84,7 +84,7 @@ Unattended-Upgrade::OnlyOnAcPower "false";
         # run it
         options = MockOptions()
         unattended_upgrade.main(options, rootdir=self.rootdir)
-        # read the log to see what happend
+        # read the log to see what happened
         with open(self.log) as f:
             needle = "Not running on the development release"
             haystack = f.read()
@@ -100,7 +100,7 @@ Unattended-Upgrade::OnlyOnAcPower "false";
 
         options = MockOptions()
         unattended_upgrade.main(options, rootdir=self.rootdir)
-        # read the log to see what happend
+        # read the log to see what happened
         with open(self.log) as f:
             needle = ("Not running on this development release before %s"
                       % MockDistroAuto.start_updates)
@@ -116,7 +116,7 @@ Unattended-Upgrade::OnlyOnAcPower "false";
 
         options = MockOptions()
         unattended_upgrade.main(options, rootdir=self.rootdir)
-        # read the log to see what happend
+        # read the log to see what happened
         with open(self.log) as f:
             # Check that we could have run
             needle = "Running on the development release"
@@ -146,7 +146,7 @@ Unattended-Upgrade::OnlyOnAcPower "false";
 
         options = MockOptions()
         unattended_upgrade.main(options, rootdir=self.rootdir)
-        # read the log to see what happend
+        # read the log to see what happened
         with open(self.log) as f:
             # Check that we could have run
             needle = "Running on the development release"

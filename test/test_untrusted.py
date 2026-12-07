@@ -21,7 +21,7 @@ class TestUntrusted(TestBase):
     def test_untrusted_check_without_conffile_check(self):
         options = MockOptions()
         unattended_upgrade.main(options, rootdir=self.rootdir)
-        # read the log to see what happend
+        # read the log to see what happened
         with open(self.log) as f:
             haystack = f.read()
             self.assertTrue(

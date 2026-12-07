@@ -34,7 +34,7 @@ sed "s/^deb /deb-src /" < "$chroot_dir/etc/apt/sources.list" > "$chroot_dir/etc/
 
 chroot_exec "$chroot_dir" apt-get update
 
-# install mailutils for testing u-u emai and apt-list
+# install mailutils for testing u-u email and apt-list
 chroot_exec "$chroot_dir" apt-get install -y mailutils exim4-daemon-light apt-listchanges 2>&1
 
 # install valgrind when it is installed on the test system, too
@@ -79,7 +79,7 @@ if chroot_exec "$chroot_dir" apt-cache show update-motd > /dev/null 2>&1; then
     echo "Checking motd snippet of unattended-upgrades..."
     echo "fake-foo libfoo1" > "$chroot_dir"/var/lib/unattended-upgrades/kept-back
     chroot_exec "$chroot_dir" update-motd
-    grep -q "2 updates could not be installed automatically" "$chroot_dir"/run/motd || (echo "Motd does not show packgages kept back! Exiting..." && exit 1)
+    grep -q "2 updates could not be installed automatically" "$chroot_dir"/run/motd || (echo "Motd does not show packages kept back! Exiting..." && exit 1)
 fi
 
 # save list of manually installed packages

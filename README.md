@@ -232,7 +232,7 @@ Supported Options Reference
  packages with the `Unattended-Upgrade::Package-Whitelist-Strict`
  boolean option.
  `Unattended-Upgrade::Package-Blacklist` still applies, thus blacklisted
- packages covered by the whitelist will still not be upraded nor will be
+ packages covered by the whitelist will still not be upgraded nor will be
  installed or upgraded as dependencies of whitelisted packages.
 
  Example:
@@ -256,7 +256,7 @@ Supported Options Reference
 
 * `Unattended-Upgrade::AutoFixInterruptedDpkg` - boolean (default:True)
  
- Run `dpkg --force-confold --configure -a` if a unclean dpkg state is
+ Run `dpkg --force-confold --configure -a` if an unclean dpkg state is
  detected. This defaults to true to ensure that updates get installed
  even when the system got interrupted during a previous run. It is not
  done with `--dry-run` or `--download-only`, nor while another package

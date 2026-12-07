@@ -68,7 +68,7 @@ class RebootTestCase(TestBase):
             "Unattended-Upgrade::Automatic-Reboot-WithUsers", "0")
         apt_pkg.config.set(
             "Unattended-Upgrade::Automatic-Reboot-Time", "04:00")
-        # some pgm that allways output nothing
+        # some pgm that always output nothing
         unattended_upgrade.reboot_if_requested_and_needed()
         mock_call.assert_called_with(["/sbin/shutdown", "-r", "04:00"],
                                      stderr=subprocess.STDOUT)
@@ -81,7 +81,7 @@ class RebootTestCase(TestBase):
             "Unattended-Upgrade::Automatic-Reboot-WithUsers", "0")
         apt_pkg.config.set(
             "Unattended-Upgrade::Automatic-Reboot-WithSystemUsers", "1")
-        # some pgm that allways output a word
+        # some pgm that always output a word
         unattended_upgrade.reboot_if_requested_and_needed()
         self.assertEqual(
             mock_call.called, False,
@@ -97,7 +97,7 @@ class RebootTestCase(TestBase):
             "Unattended-Upgrade::Automatic-Reboot-WithUsers", "0")
         apt_pkg.config.set(
             "Unattended-Upgrade::Automatic-Reboot-WithSystemUsers", "0")
-        # some pgm that allways output a word
+        # some pgm that always output a word
         unattended_upgrade.reboot_if_requested_and_needed()
         self.assertEqual(
             mock_call.called, False,
@@ -115,7 +115,7 @@ class RebootTestCase(TestBase):
             "Unattended-Upgrade::Automatic-Reboot-WithSystemUsers", "1")
         apt_pkg.config.set(
             "Unattended-Upgrade::Automatic-Reboot-Time", "05:00")
-        # some pgm that allways output nothing
+        # some pgm that always output nothing
         unattended_upgrade.reboot_if_requested_and_needed()
         mock_call.assert_called_with(["/sbin/shutdown", "-r", "05:00"],
                                      stderr=subprocess.STDOUT)
@@ -129,7 +129,7 @@ class RebootTestCase(TestBase):
             "Unattended-Upgrade::Automatic-Reboot-WithUsers", "0")
         apt_pkg.config.set(
             "Unattended-Upgrade::Automatic-Reboot-WithSystemUsers", "1")
-        # some pgm that allways output a word
+        # some pgm that always output a word
         unattended_upgrade.reboot_if_requested_and_needed()
         self.assertEqual(
             mock_call.called, False,
@@ -148,7 +148,7 @@ class RebootTestCase(TestBase):
         apt_pkg.config.set(
             "Unattended-Upgrade::Automatic-Reboot-IgnoredUsers",
             "greeter,greeter2")
-        # some pgm that allways output a word
+        # some pgm that always output a word
         unattended_upgrade.reboot_if_requested_and_needed()
         self.assertEqual(
             mock_call.called, False,
@@ -169,14 +169,14 @@ class RebootTestCase(TestBase):
             "greeter,greeter2")
         apt_pkg.config.set(
             "Unattended-Upgrade::Automatic-Reboot-Time", "06:00")
-        # some pgm that allways output nothing
+        # some pgm that always output nothing
         unattended_upgrade.reboot_if_requested_and_needed()
         mock_call.assert_called_with(["/sbin/shutdown", "-r", "06:00"],
                                      stderr=subprocess.STDOUT)
 
     @patch("subprocess.call")
     def test_logged_in_users(self, mock_call):
-        # some pgm that allways output a word
+        # some pgm that always output a word
         unattended_upgrade.USERS = ["/bin/date", "+%Y %Y %Y"]
         allusers, sysusers = unattended_upgrade.logged_in_users()
         today = datetime.date.today()
