@@ -87,8 +87,10 @@ includes the dpkg output as well. The file
 kept, and how often they are rotated. See the `logrotate` manpage for
 details.
 
-If you want mail support you need to have a mail-transport-agent (e.g
-postfix) or mailx installed.
+If you want mail support you need a working `/usr/sbin/sendmail`, which
+every mail transport agent provides (e.g. postfix, exim4, or msmtp-mta to
+send through another mail server). If there is no `/usr/sbin/sendmail`,
+unattended-upgrades uses `/usr/bin/mail` (mailx) instead.
 
 Following Debian testing
 ------------------------
