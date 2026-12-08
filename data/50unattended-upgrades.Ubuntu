@@ -24,7 +24,7 @@ Unattended-Upgrade::Package-Blacklist {
     // The following matches all packages starting with linux-
 //  "linux-";
 
-    // Use $ to explicitely define the end of a package name. Without
+    // Use $ to explicitly define the end of a package name. Without
     // the $, "libc6" would match all of them.
 //  "libc6$";
 //  "libc6-dev$";
@@ -45,7 +45,7 @@ Unattended-Upgrade::Package-Blacklist {
 // upgraded automatically. Valid values are "true", "false", and "auto".
 Unattended-Upgrade::DevRelease "auto";
 
-// This option allows you to control if on a unclean dpkg exit
+// This option allows you to control if on an unclean dpkg exit
 // unattended-upgrades will automatically run 
 //   dpkg --force-confold --configure -a
 // The default is true, to ensure updates keep getting installed
@@ -70,8 +70,9 @@ Unattended-Upgrade::DevRelease "auto";
 
 // Send email to this address for problems or packages upgrades
 // If empty or unset then no email is sent, make sure that you
-// have a working mail setup on your system. A package that provides
-// 'mailx' must be installed. E.g. "user@example.com"
+// have a working mail setup on your system. The mail is sent with
+// /usr/sbin/sendmail, provided by any mail transport agent, or with
+// /usr/bin/mail if there is no sendmail. E.g. "user@example.com"
 //Unattended-Upgrade::Mail "";
 
 // Set this value to one of:
