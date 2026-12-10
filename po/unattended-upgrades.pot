@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-11-30 17:37+0000\n"
+"POT-Creation-Date: 2026-12-10 14:56+0000\n"
 "PO-Revision-Date: YEAR-MO-DA HO:MI+ZONE\n"
 "Last-Translator: FULL NAME <EMAIL@ADDRESS>\n"
 "Language-Team: LANGUAGE <LL@li.org>\n"
@@ -28,230 +28,235 @@ msgstr ""
 msgid "Initial blacklist: %s"
 msgstr ""
 
-#: ../unattended-upgrade:396
+#: ../unattended-upgrade:397
 #, c-format
-msgid "Initial whitelist (%s): %s"
+msgid "Initial whitelist (strict): %s"
 msgstr ""
 
-#: ../unattended-upgrade:435
+#: ../unattended-upgrade:400
+#, c-format
+msgid "Initial whitelist (not strict): %s"
+msgstr ""
+
+#: ../unattended-upgrade:447
 msgid "The list of kept packages can't be calculated in dry-run mode."
 msgstr ""
 
-#: ../unattended-upgrade:457
+#: ../unattended-upgrade:469
 #, c-format
 msgid "Package %s is marked to be held back."
 msgstr ""
 
-#: ../unattended-upgrade:459
+#: ../unattended-upgrade:471
 #, c-format
 msgid "Package %s is blacklisted."
 msgstr ""
 
-#: ../unattended-upgrade:463
+#: ../unattended-upgrade:475
 #, c-format
 msgid "Package %s is not on the strict whitelist."
 msgstr ""
 
-#: ../unattended-upgrade:466
+#: ../unattended-upgrade:478
 #, c-format
 msgid ""
 "Package %s is not whitelisted and it is not a dependency of a whitelisted "
 "package."
 msgstr ""
 
-#: ../unattended-upgrade:470
+#: ../unattended-upgrade:482
 #, c-format
 msgid "Package %s's origin is not trusted."
 msgstr ""
 
-#: ../unattended-upgrade:471
+#: ../unattended-upgrade:483
 #, c-format
 msgid ""
 "Package %s is kept back because a related package is kept back or due to "
 "local apt_preferences(5)."
 msgstr ""
 
-#: ../unattended-upgrade:588 ../unattended-upgrade:1359
-#: ../unattended-upgrade:2302
+#: ../unattended-upgrade:600 ../unattended-upgrade:1373
+#: ../unattended-upgrade:2316
 #, c-format
 msgid "package %s upgradable but fails to be marked for upgrade (%s)"
 msgstr ""
 
-#: ../unattended-upgrade:687
+#: ../unattended-upgrade:699
 #, c-format
 msgid "Progress: %s %% (%s)"
 msgstr ""
 
-#: ../unattended-upgrade:882 ../unattended-upgrade:883
+#: ../unattended-upgrade:894 ../unattended-upgrade:895
 msgid "Unclean dpkg state detected, trying to correct"
 msgstr ""
 
-#: ../unattended-upgrade:896
+#: ../unattended-upgrade:908
 #, c-format
 msgid ""
 "dpkg --configure -a output:\n"
 "%s"
 msgstr ""
 
-#: ../unattended-upgrade:929
+#: ../unattended-upgrade:943
 msgid ""
 "Checking if connection is metered is skipped. Please install python3-gi "
 "package to detect metered connections and skip downloading updates."
 msgstr ""
 
-#: ../unattended-upgrade:952
+#: ../unattended-upgrade:966
 #, c-format
 msgid ""
 "Checking if connection is metered is skipped because NetworkManager could "
 "not be queried: %s"
 msgstr ""
 
-#: ../unattended-upgrade:1005
+#: ../unattended-upgrade:1019
 msgid "Both MinBatteryLevel and OnlyOnACPower are set, ignoring OnlyOnACPower"
 msgstr ""
 
-#: ../unattended-upgrade:1014
+#: ../unattended-upgrade:1028
 #, c-format
 msgid "Invalid MinBatteryLevel \"%s\", upgrading only on AC power"
 msgstr ""
 
-#: ../unattended-upgrade:1028
+#: ../unattended-upgrade:1042
 msgid "Battery charge level could not be read"
 msgstr ""
 
-#: ../unattended-upgrade:1032
+#: ../unattended-upgrade:1046
 #, c-format
 msgid "Battery charge is %d%%, below %d%%"
 msgstr ""
 
-#: ../unattended-upgrade:1035
+#: ../unattended-upgrade:1049
 #, c-format
 msgid "On battery power, charge is %d%%, at least %d%%"
 msgstr ""
 
-#: ../unattended-upgrade:1057
+#: ../unattended-upgrade:1071
 msgid ""
 "Checking if system is running on battery is skipped. Please install "
 "powermgmt-base package to check power status and skip installing updates "
 "when the system is running on battery."
 msgstr ""
 
-#: ../unattended-upgrade:1063
+#: ../unattended-upgrade:1077
 msgid "System is on metered connection, stopping"
 msgstr ""
 
-#: ../unattended-upgrade:1165 ../unattended-upgrade:1181
+#: ../unattended-upgrade:1179 ../unattended-upgrade:1195
 #, c-format
 msgid "Unable to parse %s."
 msgstr ""
 
-#: ../unattended-upgrade:1264 ../unattended-upgrade:1439
-#: ../unattended-upgrade:3094 ../unattended-upgrade-shutdown:115
+#: ../unattended-upgrade:1278 ../unattended-upgrade:1453
+#: ../unattended-upgrade:3112 ../unattended-upgrade-shutdown:115
 msgid "All upgrades installed"
 msgstr ""
 
-#: ../unattended-upgrade:1266 ../unattended-upgrade:1421
+#: ../unattended-upgrade:1280 ../unattended-upgrade:1435
 msgid "Installing the upgrades failed!"
 msgstr ""
 
-#: ../unattended-upgrade:1267 ../unattended-upgrade:1422
-#: ../unattended-upgrade:1749 ../unattended-upgrade:1751
-#: ../unattended-upgrade:2832 ../unattended-upgrade:2834
+#: ../unattended-upgrade:1281 ../unattended-upgrade:1436
+#: ../unattended-upgrade:1763 ../unattended-upgrade:1765
+#: ../unattended-upgrade:2846 ../unattended-upgrade:2848
 #, c-format
 msgid "error message: %s"
 msgstr ""
 
-#: ../unattended-upgrade:1268 ../unattended-upgrade:1423
+#: ../unattended-upgrade:1282 ../unattended-upgrade:1437
 #, c-format
 msgid "dpkg returned a error! See %s for details"
 msgstr ""
 
-#: ../unattended-upgrade:1301 ../unattended-upgrade:1303
+#: ../unattended-upgrade:1315 ../unattended-upgrade:1317
 #, c-format
 msgid "Package %s has conffile prompt and needs to be upgraded manually"
 msgstr ""
 
-#: ../unattended-upgrade:1381 ../unattended-upgrade:1382
-#: ../unattended-upgrade:2886 ../unattended-upgrade:2887
-#: ../unattended-upgrade:2889
+#: ../unattended-upgrade:1395 ../unattended-upgrade:1396
+#: ../unattended-upgrade:2900 ../unattended-upgrade:2901
+#: ../unattended-upgrade:2903
 #, c-format
 msgid "Fetching the archives failed: %s"
 msgstr ""
 
-#: ../unattended-upgrade:1748 ../unattended-upgrade:1750
-#: ../unattended-upgrade:2831 ../unattended-upgrade:2833
-#: ../unattended-upgrade:2836
+#: ../unattended-upgrade:1762 ../unattended-upgrade:1764
+#: ../unattended-upgrade:2845 ../unattended-upgrade:2847
+#: ../unattended-upgrade:2850
 msgid "Apt returned an error, exiting"
 msgstr ""
 
-#: ../unattended-upgrade:1953
+#: ../unattended-upgrade:1967
 msgid ""
 "No /usr/bin/mail or /usr/sbin/sendmail, can not send mail. You probably want "
 "to install the mailx package."
 msgstr ""
 
-#: ../unattended-upgrade:1976
+#: ../unattended-upgrade:1990
 msgid "[reboot required]"
 msgstr ""
 
-#: ../unattended-upgrade:1978
+#: ../unattended-upgrade:1992
 msgid "[package on hold]"
 msgstr ""
 
-#: ../unattended-upgrade:1982
+#: ../unattended-upgrade:1996
 msgid ""
 "{hold_flag}{reboot_flag} unattended-upgrades result for {machine}: {result}"
 msgstr ""
 
-#: ../unattended-upgrade:1986
+#: ../unattended-upgrade:2000
 #, c-format
 msgid "Unattended upgrade result: %s"
 msgstr ""
 
-#: ../unattended-upgrade:1990
+#: ../unattended-upgrade:2004
 msgid ""
 "Warning: A reboot is required to complete this upgrade, or a previous one.\n"
 "\n"
 msgstr ""
 
-#: ../unattended-upgrade:1999
+#: ../unattended-upgrade:2013
 msgid "The following packages require a reboot:\n"
 msgstr ""
 
-#: ../unattended-upgrade:2004
+#: ../unattended-upgrade:2018
 msgid "Packages that were upgraded:\n"
 msgstr ""
 
-#: ../unattended-upgrade:2006
+#: ../unattended-upgrade:2020
 msgid "Packages that attempted to upgrade:\n"
 msgstr ""
 
-#: ../unattended-upgrade:2010
+#: ../unattended-upgrade:2024
 msgid "Packages with upgradable origin but kept back:\n"
 msgstr ""
 
-#: ../unattended-upgrade:2017
+#: ../unattended-upgrade:2031
 msgid "Packages that were auto-removed:\n"
 msgstr ""
 
-#: ../unattended-upgrade:2021
+#: ../unattended-upgrade:2035
 msgid "Packages that were kept from being auto-removed:\n"
 msgstr ""
 
-#: ../unattended-upgrade:2025
+#: ../unattended-upgrade:2039
 msgid "Package installation log:"
 msgstr ""
 
-#: ../unattended-upgrade:2028
+#: ../unattended-upgrade:2042
 msgid "Unattended-upgrades log:\n"
 msgstr ""
 
-#: ../unattended-upgrade:2059
+#: ../unattended-upgrade:2073
 #, c-format
 msgid "Writing dpkg log to %s"
 msgstr ""
 
-#: ../unattended-upgrade:2249
+#: ../unattended-upgrade:2263
 #, c-format
 msgid "Found %s, but not rebooting because non-system user %s is logged in."
 msgid_plural ""
@@ -259,189 +264,189 @@ msgid_plural ""
 msgstr[0] ""
 msgstr[1] ""
 
-#: ../unattended-upgrade:2262
+#: ../unattended-upgrade:2276
 #, c-format
 msgid "Found %s, but not rebooting because %s is logged in."
 msgid_plural "Found %s, but not rebooting because %s are logged in."
 msgstr[0] ""
 msgstr[1] ""
 
-#: ../unattended-upgrade:2325 ../unattended-upgrade:2352
+#: ../unattended-upgrade:2339 ../unattended-upgrade:2366
 msgid "SIGNAL received, stopping package check"
 msgstr ""
 
-#: ../unattended-upgrade:2423
+#: ../unattended-upgrade:2437
 #, c-format
 msgid ""
 "Keeping the following auto-removable package(s) because they include %s "
 "which is set to be kept unmodified: %s"
 msgstr ""
 
-#: ../unattended-upgrade:2430
+#: ../unattended-upgrade:2444
 #, c-format
 msgid ""
 "Keeping auto-removable %s package(s) because it would also remove the "
 "following packages which should be kept in this step: %s"
 msgstr ""
 
-#: ../unattended-upgrade:2436
+#: ../unattended-upgrade:2450
 #, c-format
 msgid ""
 "Keeping %s auto-removable package(s) because it would also remove the "
 "following packages which should be kept in this step: %s"
 msgstr ""
 
-#: ../unattended-upgrade:2446
+#: ../unattended-upgrade:2460
 #, c-format
 msgid ""
 "Keeping the following auto-removable package(s) because they include %s "
 "which package is related to the running kernel: %s"
 msgstr ""
 
-#: ../unattended-upgrade:2529
+#: ../unattended-upgrade:2543
 #, c-format
 msgid "Packages that were successfully auto-removed: %s"
 msgstr ""
 
-#: ../unattended-upgrade:2531
+#: ../unattended-upgrade:2545
 #, c-format
 msgid "Packages that were kept from being auto-removed: %s"
 msgstr ""
 
-#: ../unattended-upgrade:2535
+#: ../unattended-upgrade:2549
 msgid "Auto-removing the packages failed!"
 msgstr ""
 
-#: ../unattended-upgrade:2536
+#: ../unattended-upgrade:2550
 #, c-format
 msgid "Error message: %s"
 msgstr ""
 
-#: ../unattended-upgrade:2537
+#: ../unattended-upgrade:2551
 #, c-format
 msgid "dpkg returned an error! See %s for details"
 msgstr ""
 
-#: ../unattended-upgrade:2599
+#: ../unattended-upgrade:2613
 #, c-format
 msgid "Could not read %s: %s"
 msgstr ""
 
-#: ../unattended-upgrade:2622
+#: ../unattended-upgrade:2636
 #, c-format
 msgid "Could not save the list of kept back packages already mailed to %s: %s"
 msgstr ""
 
-#: ../unattended-upgrade:2636
+#: ../unattended-upgrade:2650
 #, c-format
 msgid "Could not open %s for saving list of packages kept back."
 msgstr ""
 
-#: ../unattended-upgrade:2719
+#: ../unattended-upgrade:2733
 #, c-format
 msgid "An error occurred: %s"
 msgstr ""
 
-#: ../unattended-upgrade:2723
+#: ../unattended-upgrade:2737
 msgid "An error occurred"
 msgstr ""
 
-#: ../unattended-upgrade:2780 ../unattended-upgrade:2784
+#: ../unattended-upgrade:2794 ../unattended-upgrade:2798
 #, c-format
 msgid "Not running on this development release before %s"
 msgstr ""
 
-#: ../unattended-upgrade:2795 ../unattended-upgrade:2796
+#: ../unattended-upgrade:2809 ../unattended-upgrade:2810
 msgid "Not running on the development release."
 msgstr ""
 
-#: ../unattended-upgrade:2799
+#: ../unattended-upgrade:2813
 msgid "Starting unattended upgrades script"
 msgstr ""
 
-#: ../unattended-upgrade:2821
+#: ../unattended-upgrade:2835
 msgid "Lock could not be acquired (another package manager running?)"
 msgstr ""
 
-#: ../unattended-upgrade:2823
+#: ../unattended-upgrade:2837
 msgid "Cache lock can not be acquired, exiting"
 msgstr ""
 
-#: ../unattended-upgrade:2825
+#: ../unattended-upgrade:2839
 msgid "Lock could not be acquired"
 msgstr ""
 
-#: ../unattended-upgrade:2839 ../unattended-upgrade:2840
-#: ../unattended-upgrade:2842 ../unattended-upgrade:3039
-#: ../unattended-upgrade:3040 ../unattended-upgrade:3042
+#: ../unattended-upgrade:2853 ../unattended-upgrade:2854
+#: ../unattended-upgrade:2856 ../unattended-upgrade:3057
+#: ../unattended-upgrade:3058 ../unattended-upgrade:3060
 msgid "Cache has broken packages, exiting"
 msgstr ""
 
-#: ../unattended-upgrade:2880 ../unattended-upgrade:3015
+#: ../unattended-upgrade:2894 ../unattended-upgrade:3033
 msgid "Upgrade was interrupted"
 msgstr ""
 
-#: ../unattended-upgrade:2917
+#: ../unattended-upgrade:2931
 #, c-format
 msgid "package %s not upgraded"
 msgstr ""
 
-#: ../unattended-upgrade:2944
+#: ../unattended-upgrade:2958
 #, c-format
 msgid "Removing unused kernel packages: %s"
 msgstr ""
 
-#: ../unattended-upgrade:2962 ../unattended-upgrade:2967
+#: ../unattended-upgrade:2976 ../unattended-upgrade:2981
 msgid ""
 "No packages found that can be upgraded unattended and no pending auto-"
 "removals"
 msgstr ""
 
-#: ../unattended-upgrade:2993
+#: ../unattended-upgrade:3011
 #, c-format
 msgid "Packages that may be upgraded: %s"
 msgstr ""
 
-#: ../unattended-upgrade:2995
+#: ../unattended-upgrade:3013
 #, c-format
 msgid "Packages that will be upgraded: %s"
 msgstr ""
 
-#: ../unattended-upgrade:3012 ../unattended-upgrade:3027
+#: ../unattended-upgrade:3030 ../unattended-upgrade:3045
 #, c-format
 msgid "Packages that were upgraded: %s"
 msgstr ""
 
-#: ../unattended-upgrade:3134
+#: ../unattended-upgrade:3152
 msgid "print debug messages"
 msgstr ""
 
-#: ../unattended-upgrade:3137
+#: ../unattended-upgrade:3155
 msgid "make apt/libapt print verbose debug messages"
 msgstr ""
 
-#: ../unattended-upgrade:3142
+#: ../unattended-upgrade:3160
 msgid "print info messages"
 msgstr ""
 
-#: ../unattended-upgrade:3145
+#: ../unattended-upgrade:3163
 msgid "Simulation, download but do not install"
 msgstr ""
 
-#: ../unattended-upgrade:3148
+#: ../unattended-upgrade:3166
 msgid "Only download, do not even try to install."
 msgstr ""
 
-#: ../unattended-upgrade:3151
+#: ../unattended-upgrade:3169
 msgid ""
 "Upgrade in minimal steps (and allow interrupting with SIGTERM) (default)"
 msgstr ""
 
-#: ../unattended-upgrade:3156
+#: ../unattended-upgrade:3174
 msgid "Upgrade all packages together instead of in smaller sets"
 msgstr ""
 
-#: ../unattended-upgrade:3165
+#: ../unattended-upgrade:3183
 msgid "You need to be root to run this application"
 msgstr ""
 
@@ -457,38 +462,38 @@ msgid ""
 "the next run."
 msgstr ""
 
-#: ../unattended-upgrade-shutdown:209 ../unattended-upgrade-shutdown:270
+#: ../unattended-upgrade-shutdown:212 ../unattended-upgrade-shutdown:273
 msgid "Unable to monitor PrepareForShutdown() signal, polling instead."
 msgstr ""
 
-#: ../unattended-upgrade-shutdown:212
+#: ../unattended-upgrade-shutdown:215
 msgid ""
 "To enable monitoring the PrepareForShutdown() signal instead of polling "
 "please install the python3-gi package"
 msgstr ""
 
-#: ../unattended-upgrade-shutdown:273
+#: ../unattended-upgrade-shutdown:276
 msgid "Maybe systemd-logind service is not running."
 msgstr ""
 
-#: ../unattended-upgrade-shutdown:296
+#: ../unattended-upgrade-shutdown:299
 msgid "Apt returned an error thus shutdown mode is disabled"
 msgstr ""
 
-#: ../unattended-upgrade-shutdown:298 ../unattended-upgrade-shutdown:379
+#: ../unattended-upgrade-shutdown:301 ../unattended-upgrade-shutdown:382
 #, c-format
 msgid "error message: '%s'"
 msgstr ""
 
-#: ../unattended-upgrade-shutdown:314
+#: ../unattended-upgrade-shutdown:317
 msgid "Running unattended-upgrades in shutdown mode"
 msgstr ""
 
-#: ../unattended-upgrade-shutdown:335
+#: ../unattended-upgrade-shutdown:338
 #, c-format
 msgid "Giving up on lockfile after %s minutes of delay"
 msgstr ""
 
-#: ../unattended-upgrade-shutdown:377
+#: ../unattended-upgrade-shutdown:380
 msgid "Apt returned an error when loading configuration, using default values"
 msgstr ""
