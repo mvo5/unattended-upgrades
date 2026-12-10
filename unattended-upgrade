@@ -580,9 +580,10 @@ class UnattendedUpgradesCache(apt.Cache):
             # and to avoid picking a newer version, not selected by apt.
             # This helps avoiding upgrades to experimental's packages.
             if pkg.candidate is not None and new_cand < pkg.candidate:
-                logging.debug(
-                    "adjusting candidate to version %s in allowed "
-                    "origin %s" % (new_cand, new_cand.origins))
+                if logging.getLogger().isEnabledFor(logging.DEBUG):
+                    logging.debug(
+                        "adjusting candidate to version %s in allowed "
+                        "origin %s", new_cand, new_cand.origins)
                 pkg.candidate = new_cand
                 return True
             else:
@@ -821,7 +822,7 @@ class KeptPkgs(defaultdict):
             version: apt.package.Version,
             cache: UnattendedUpgradesCache
             ) -> None:
-        for origin in version.origins:
+        for origin in _version_origin_files(version):
             if is_allowed_origin(origin, cache.allowed_origins):
                 self[origin.origin + " " + origin.archive].add(pkg.name)
                 self.versions[pkg.name] = version.version
@@ -1467,10 +1468,25 @@ def is_allowed_origin(origin: apt.package.Origin | apt_pkg.PackageFile,
     return False
 
 
+def _version_origin_files(
+    ver: apt.package.Version,
+) -> collections.abc.Sequence[apt.package.Origin | apt_pkg.PackageFile]:
+    """Return release metadata objects for ver without resolving index trust.
+
+    Version.origins resolves each package file through SourceList.find_index()
+    just to populate Origin.trusted.  Use apt_pkg.Version.file_list when
+    available and fall back to Version.origins otherwise.
+    """
+    cand = getattr(ver, "_cand", None)
+    if isinstance(cand, apt_pkg.Version):
+        return [pkg_file for pkg_file, _index in cand.file_list]
+    return ver.origins
+
+
 def is_in_allowed_origin(ver: apt.package.Version, allowed_origins: list[str]) -> bool:
     if not ver:
         return False
-    for origin in ver.origins:
+    for origin in _version_origin_files(ver):
         if is_allowed_origin(origin, allowed_origins):
             return True
     return False
