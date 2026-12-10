@@ -393,9 +393,12 @@ class UnattendedUpgradesCache(apt.Cache):
             "Unattended-Upgrade::Package-Whitelist")
         self.strict_whitelist = apt_pkg.config.find_b(
             "Unattended-Upgrade::Package-Whitelist-Strict", False)
-        logging.info(_("Initial whitelist (%s): %s"),
-                     "strict" if self.strict_whitelist else "not strict",
-                     " ".join(self.whitelist))
+        if self.strict_whitelist:
+            logging.info(_("Initial whitelist (strict): %s"),
+                         " ".join(self.whitelist))
+        else:
+            logging.info(_("Initial whitelist (not strict): %s"),
+                         " ".join(self.whitelist))
         if rootdir == "/":
             # apt.Cache would read the apt config again and add every list
             # entry (e.g. the DPkg hooks) a second time, but it would also
