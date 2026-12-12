@@ -2,9 +2,11 @@
 
 import os
 import logging
+import subprocess
 import unittest
 from unittest.mock import patch
 
+import apt_inst
 import apt_pkg
 
 import unattended_upgrade
@@ -135,6 +137,128 @@ No really.
         self.assertFalse(
             conffile_prompt(test_pkg, prefix=self.rootdir),
             "conffile prompt detection incorrect")
+
+    def divert(self, path, package=None):
+        divert_to = path + (".orig" if package else ".distrib")
+        owner = ["--package", package] if package else ["--local"]
+        subprocess.check_call(
+            ["dpkg-divert",
+             "--admindir", os.path.join(self.rootdir, "var/lib/dpkg"),
+             "--no-rename", "--divert", divert_to] + owner + ["--add", path],
+            stdout=subprocess.DEVNULL)
+        return divert_to
+
+    def write_root_file(self, path, content):
+        with open(self.rootdir + path, "wb") as fp:
+            fp.write(content)
+
+    def shipped_conffile(self):
+        # /etc/configuration-file as recorded in the dpkg status
+        deb = apt_inst.DebFile(
+            os.path.join(self.packagedir, "conf-test-package_1.0.deb"))
+        return deb.data.extractdata("etc/configuration-file")
+
+    def test_no_prompt_for_unmodified_locally_diverted_conffile(self):
+        # debian bug #902119, dpkg checks the diverted file, which is
+        # unmodified, the admin's own file is in the original place
+        diverted = self.divert("/etc/configuration-file")
+        self.write_root_file(diverted, self.shipped_conffile())
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        self.assertFalse(conffile_prompt(test_pkg, prefix=self.rootdir),
+                         "conffile prompt detection incorrect")
+
+    def test_no_prompt_for_conffile_diverted_by_other_package(self):
+        diverted = self.divert("/etc/configuration-file", "other-package")
+        self.write_root_file(diverted, self.shipped_conffile())
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        self.assertFalse(conffile_prompt(test_pkg, prefix=self.rootdir),
+                         "conffile prompt detection incorrect")
+
+    def test_prompt_for_conffile_diverted_by_same_package(self):
+        # dpkg ignores the diversions of the package itself
+        diverted = self.divert("/etc/configuration-file", "test-package")
+        self.write_root_file(diverted, self.shipped_conffile())
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
+                        "conffile prompt detection incorrect")
+
+    def test_prompt_for_missing_diverted_conffile(self):
+        # the diversion was added without --rename, the unmodified file
+        # is still in the original place and dpkg reports the diverted
+        # one as deleted
+        self.divert("/etc/configuration-file")
+        self.write_root_file(
+            "/etc/configuration-file", self.shipped_conffile())
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
+                        "conffile prompt detection incorrect")
+
+    def test_no_prompt_for_new_diverted_conffile(self):
+        # like test_will_prompt_for_new_conffile, but nothing is in the
+        # place of the diverted file
+        self.divert("/etc/configuration-file5")
+        test_pkg = os.path.join(
+            self.packagedir, "conf-test-package-new-conffile_1.deb")
+        self.assertFalse(conffile_prompt(test_pkg, prefix=self.rootdir),
+                         "conffile prompt detection incorrect")
+
+    def test_prompt_when_only_a_similar_path_is_diverted(self):
+        diverted = self.divert("/etc/configuration-file.d")
+        self.write_root_file(diverted, self.shipped_conffile())
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
+                        "conffile prompt detection incorrect")
+
+    def fake_dpkg_divert(self, stdout, stderr, status):
+        bindir = os.path.join(self.rootdir, "fakebin")
+        os.makedirs(bindir)
+        script = os.path.join(bindir, "dpkg-divert")
+        with open(script, "w") as fp:
+            fp.write("#!/bin/sh\necho '%s'\necho '%s' >&2\nexit %d\n"
+                     % (stdout, stderr, status))
+        os.chmod(script, 0o755)
+        return patch.dict(
+            os.environ, {"PATH": bindir + os.pathsep + os.environ["PATH"]})
+
+    def test_dpkg_divert_stderr_goes_to_the_log(self):
+        with self.fake_dpkg_divert("diversion list", "parse warning", 0), \
+                self.assertLogs(level="DEBUG") as logs:
+            self.assertEqual(unattended_upgrade.get_dpkg_diversions(),
+                             "diversion list\n")
+        self.assertIn("DEBUG:root:dpkg-divert: parse warning", logs.output)
+
+    def test_dpkg_divert_fails(self):
+        diverted = self.divert("/etc/configuration-file")
+        self.write_root_file(diverted, self.shipped_conffile())
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        with self.fake_dpkg_divert("", "parse error", 2), \
+                self.assertLogs(level="WARNING") as logs:
+            self.assertEqual(unattended_upgrade.get_dpkg_diversions(), "")
+            self.assertEqual(
+                unattended_upgrade.dpkg_conffile_path(
+                    "/etc/configuration-file", "test-package",
+                    "local diversion of /etc/configuration-file"),
+                "/etc/configuration-file")
+            # without diversions the original file is checked, as before
+            self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
+                            "conffile prompt detection incorrect")
+        self.assertTrue(any("cannot list the dpkg diversions: parse error"
+                            in line for line in logs.output), logs.output)
+        self.assertTrue(any("cannot check the diversion of "
+                            "/etc/configuration-file: parse error"
+                            in line for line in logs.output), logs.output)
+
+    def test_dpkg_divert_missing(self):
+        diverted = self.divert("/etc/configuration-file")
+        self.write_root_file(diverted, self.shipped_conffile())
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        with patch.object(unattended_upgrade.subprocess, "run",
+                          side_effect=FileNotFoundError("no dpkg-divert")), \
+                self.assertLogs(level="WARNING") as logs:
+            self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
+                            "conffile prompt detection incorrect")
+        self.assertTrue(any("cannot list the dpkg diversions" in line
+                            for line in logs.output), logs.output)
 
 
 class DpkgConffileTestCase(TestBase):

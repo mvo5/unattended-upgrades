@@ -249,7 +249,7 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
         with patch.object(unattended_upgrade, "dpkg_conffile_prompt",
                           return_value=True), \
                 patch.object(unattended_upgrade, "conffile_prompt",
-                             side_effect=lambda deb: os.path.basename(
+                             side_effect=lambda deb, **kwargs: os.path.basename(
                                  deb).startswith("test-package_")), \
                 patch.object(unattended_upgrade, "pkgname_from_deb",
                              side_effect=lambda deb: os.path.basename(
