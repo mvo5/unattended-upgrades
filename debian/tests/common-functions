@@ -104,7 +104,7 @@ upgrade_python_apt() {
 
     # Release's most updated python-apt is installed because this is the version
     # systems are running most likely. This also contains latest stability fixes
-    # and speed optimizations, thus speed regressions nd improvements can be
+    # and speed optimizations, thus speed regressions and improvements can be
     # tracked in autopkgtest runs.
     enable_pocket "$chroot_dir" security
     enable_pocket "$chroot_dir" updates
@@ -147,9 +147,8 @@ run_u_u() {
     done
     [ $ret = 0 ] || exit $ret
 
-    chroot_exec "$chroot_dir" time unattended-upgrade --verbose --dry-run 2>&1
     chroot_exec "$chroot_dir" $uu_prefix python3 /usr/bin/unattended-upgrade --verbose --debug
-    # turn on verbose loging in the congfiguration file
+    # turn on verbose logging in the configuration file
     echo 'Unattended-Upgrade::Verbose "true";' > "$chroot_dir/etc/apt/apt.conf.d/51unattended-upgrades-verbose"
     chroot_exec "$chroot_dir" time python3 /usr/bin/unattended-upgrade 2>&1
     echo "new packages marked as manually installed (should be none): "

@@ -35,9 +35,9 @@ This can be changed either with the
 are listed in /etc/apt/apt.conf.d/50unattended-upgrades.
 Also in this file are a range of other options that can be configured.
 
-To override the configuration it is recommended to create an other APT
+To override the configuration it is recommended to create a separate APT
 configuration file fragment which overrides the shipped default
-value because updates to to shipped configuration file may conflict
+value because updates to the shipped configuration file may conflict
 with the local changes blocking updating unattended-upgrades itself.
 The new file should sort later than 50unattended-upgrades to be
 parsed later than the one shipping the default values, it can
@@ -59,7 +59,21 @@ suite is "contrib" or if it comes from www.example.com and is in
 component "main".  The apt-cache policy short identifiers
 (e.g. "o" for "origin") are also supported.
 
-If you already configure what to install via apt pinning, you can
+Note that, to properly override lists such as Origins-Pattern, you must
+first clear the stock-provided list before inserting your own. Otherwise,
+your custom origins will instead be allowed *in addition to* the stock values.
+For example, if you only want to allow the 'debian-security' origin,
+the 52unattended-upgrades-local file should contain something like this:
+
+```
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=${distro_codename},label=Debian-Security";
+        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};
+```
+
+If you already configured what to install via apt pinning, you can
 simply use "origin=*", e.g.:
 ```
  Unattended-Upgrade::Origins-Pattern {
@@ -73,8 +87,64 @@ includes the dpkg output as well. The file
 kept, and how often they are rotated. See the `logrotate` manpage for
 details.
 
-If you want mail support you need to have a mail-transport-agent (e.g
-postfix) or mailx installed.
+If you want mail support you need a working `/usr/sbin/sendmail`, which
+every mail transport agent provides (e.g. postfix, exim4, or msmtp-mta to
+send through another mail server). If there is no `/usr/sbin/sendmail`,
+unattended-upgrades uses `/usr/bin/mail` (mailx) instead.
+
+Following Debian testing
+------------------------
+
+unattended-upgrades can keep a Debian testing system continuously up
+to date without ever removing a package. Every upgrade step is checked
+first and held back if it would remove a package (e.g. in a library
+transition), install from a not allowed or untrusted origin, cause a
+conffile prompt or leave broken dependencies.
+
+With the default `Unattended-Upgrade::MinimalSteps "true"` each
+self-contained set of packages is checked, downloaded and installed on
+its own. Packages that are stuck in a transition are kept back while
+the rest of the system is upgraded; they are retried on every run and
+installed once the transition has finished.
+
+To follow testing, add e.g. /etc/apt/apt.conf.d/52unattended-upgrades-local:
+```
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,archive=testing,label=Debian";
+        "origin=Debian,archive=testing-security,label=Debian-Security";
+};
+```
+Matching on the archive keeps following testing across releases. To
+stay on the current release once it becomes stable, match on
+`codename=${distro_codename}` instead, like the default configuration
+does.
+
+After a successful upgrade unattended-upgrades by default autoremoves
+packages that became unused (`Remove-New-Unused-Dependencies`) and
+automatically installed kernels that are no longer running
+(`Remove-Unused-Kernel-Packages`), i.e. what `apt autoremove` would
+remove. To never remove anything, disable both; old kernels then
+accumulate in /boot until removed manually:
+```
+Unattended-Upgrade::Remove-New-Unused-Dependencies "false";
+Unattended-Upgrade::Remove-Unused-Kernel-Packages "false";
+```
+
+Also useful on testing:
+
+* `Unattended-Upgrade::Allow-APT-Mark-Fallback "false";` - faster
+  runs when many packages are not installable, at the cost of a few
+  more kept back packages.
+* `Dpkg::Options {"--force-confold"};` - packages with conffile
+  prompts are upgraded instead of held back; the local configuration
+  file is kept and the new one installed as `.dpkg-dist`.
+* `Unattended-Upgrade::Automatic-Reboot` - kernel and libc upgrades
+  are frequent on testing.
+
+To see what would be done and why packages are kept back, run
+`sudo unattended-upgrade --dry-run --debug` and look for "sanity check
+failed" in /var/log/unattended-upgrades/unattended-upgrades.log.
 
 Debugging
 ---------
@@ -110,7 +180,7 @@ Plugin support
 --------------
 
 Plugin support is available to integrate with webhooks or other custom
-tools that need to read u-u run results. Check the [example plugin](https://github.com/mvo5/unattended-upgrades/blob/master/examples/plugins/simple.py)
+tools that need to read u-u run results. Check the [example plugin](https://github.com/mvo5/unattended-upgrades/blob/main/examples/plugins/simple.py)
 in the git repository for more details.
 
 
@@ -122,8 +192,11 @@ Supported Options Reference
  Only packages from this origin:archive pair will be installed. You
  can see all available origin:archive pairs by running `apt-cache policy`
  and checking the "o=" and "a=" fields. Variable substitution is supported
- for ${distro_id} that contains the output of `lsb_release -i` and
- ${distro_codename} that contains the output of `lsb_release -c`.
+ for ${distro_id} that contains the distribution ID (e.g. "Debian" or
+ "Ubuntu"), ${distro_codename} that contains the release codename
+ (e.g. "trixie" or "noble") and ${distro_release} that contains the
+ release version (e.g. "13" or "24.04"). These values are read from
+ os-release(5), see the `ID`, `VERSION_CODENAME` and `VERSION_ID` fields.
  
  Example:
  ```
@@ -139,7 +212,14 @@ Supported Options Reference
  that it's a list of regular expressions, so you may need to escape special
  characters like "+" as "\\+".
  
- Example:
+ Example: Any package with the "vim" prefix, including `vim` and `vim-doc`.
+ ```
+ Unattended-Upgrade::Package-Blacklist {
+     "vim";
+ };
+ ```
+ 
+ Example: Only the exact `libstdc++6` package.
  ```
  Unattended-Upgrade::Package-Blacklist {
      "libstdc\+\+6$";
@@ -154,7 +234,7 @@ Supported Options Reference
  packages with the `Unattended-Upgrade::Package-Whitelist-Strict`
  boolean option.
  `Unattended-Upgrade::Package-Blacklist` still applies, thus blacklisted
- packages covered by the whitelist will still not be upraded nor will be
+ packages covered by the whitelist will still not be upgraded nor will be
  installed or upgraded as dependencies of whitelisted packages.
 
  Example:
@@ -178,9 +258,12 @@ Supported Options Reference
 
 * `Unattended-Upgrade::AutoFixInterruptedDpkg` - boolean (default:True)
  
- Run `dpkg --force-confold --configure -a` if a unclean dpkg state is
+ Run `dpkg --force-confold --configure -a` if an unclean dpkg state is
  detected. This defaults to true to ensure that updates get installed
- even when the system got interrupted during a previous run.
+ even when the system got interrupted during a previous run. It is not
+ done with `--dry-run` or `--download-only`, nor while another package
+ manager holds the dpkg frontend lock. With `InstallOnShutdown` it is
+ left to the run at shutdown.
 
 * `Unattended-Upgrade::MinimalSteps` - boolean (default:True)
  
@@ -193,6 +276,33 @@ Supported Options Reference
  
  Perform the upgrade when the machine is shutting down instead of
  doing it in the background while the machine is running.
+
+ The shutdown waits for the upgrade at most for logind's
+ `InhibitDelayMaxSec`, which unattended-upgrades sets to 30 seconds,
+ then the upgrade is stopped and what is left is installed on a later
+ shutdown. To allow more time, put a file with the same name as the one
+ of unattended-upgrades in `/etc/systemd/logind.conf.d/`. A setting in
+ `/etc/systemd/logind.conf`, or in a drop-in whose name sorts before
+ `unattended-upgrades-logind-maxdelay.conf`, has no effect because the
+ file of unattended-upgrades is read after it:
+ ```
+ # /etc/systemd/logind.conf.d/unattended-upgrades-logind-maxdelay.conf
+ [Login]
+ InhibitDelayMaxSec=30min
+ ```
+
+* `Unattended-Upgrade::MinBatteryLevel` - percentage or "ac-only" (default:"40")
+ 
+ The average charge of the batteries, in percent, needed to upgrade
+ while the machine is running on battery. Below that, the upgrade is
+ skipped or gracefully stopped. Set it to "0" to upgrade regardless of
+ power source, or to "ac-only" to only upgrade on AC power. With
+ `Unattended-Upgrade::MinimalSteps`, the power is checked before each
+ upgrade step.
+
+ If this isn't set but the legacy boolean
+ `Unattended-Upgrade::OnlyOnACPower` is, "true" works like "ac-only"
+ and "false" like "0".
 
 * `Unattended-Upgrade::Mail` - string (default:"")
 
@@ -216,12 +326,31 @@ Supported Options Reference
 
 * `Unattended-Upgrade::MailReport` - string (default: "on-change")
  
- Possible values are "always", "only-on-error" or "on-change".
+ Possible values are:
+ - "always": mail after every run, even when nothing had to be done.
+ - "only-on-error": mail only when the run failed.
+ - "on-change": mail when packages were upgraded or removed, on error, and
+   on every run while packages are kept back (for example blacklisted or on
+   hold), even when nothing else happened.
+ - "on-new-change": like "on-change", but a package that stays kept back is
+   reported once, and again only when a new version of it is kept back, or
+   when it is kept back again after it was not; the versions already
+   reported are saved in `/var/lib/unattended-upgrades/kept-back-mailed`.
+ - "on-upgrade": mail only when packages were upgraded or removed, or on
+   error; packages that are kept back are listed in those mails, but never
+   trigger a mail by themselves.
+
  If this value is not set then the value is set by using the legacy
  option `Unattended-Upgrade::MailOnlyOnError` (default:False) to choose
  between "only-on-error" and "on-change".
 
  NOTE that "never" is achieved by not setting any `Unattended-Upgrade::Mail`
+
+* `Unattended-Upgrade::Remove-Unused-Kernel-Packages` - boolean (default:True)
+
+ Remove unused automatically installed kernel-related packages (kernel
+ images, kernel headers and kernel version locked tools) before upgrading,
+ to avoid filling /boot or the root file system.
 
 * `Unattended-Upgrade::Remove-Unused-Dependencies` - boolean (default:False)
  
@@ -229,7 +358,9 @@ Supported Options Reference
 
 * `Unattended-Upgrade::Remove-New-Unused-Dependencies` - boolean (default:True)
 
- Remove any new unused dependencies after the upgrade has finished.
+ Remove only the packages that became unused as a result of this upgrade.
+ Has no effect when `Unattended-Upgrade::Remove-Unused-Dependencies` is
+ enabled, since that removes them too.
 
 * `Unattended-Upgrade::Automatic-Reboot` - boolean (default:False)
  
@@ -240,10 +371,18 @@ Supported Options Reference
 
  Automatically reboot even if users are logged in.
 
+ When set to false, the logged in users are checked only when
+ unattended-upgrades schedules the reboot: with a later
+ `Unattended-Upgrade::Automatic-Reboot-Time`, users who log in after
+ that do not block it, and a later run that finds them logged in does
+ not cancel it. With systemd, new logins of unprivileged users are
+ refused in the last 5 minutes before the reboot (see `shutdown(8)`).
+
 * `Unattended-Upgrade::Automatic-Reboot-Time` - time (default:"now")
 
 If automatic reboot is enabled and needed, reboot at the specific
-time instead of immediately.
+time instead of immediately. The value is passed to `shutdown -r`, see
+`shutdown(8)` for the accepted formats.
 
 Example - reboot at 02:00:
 ```
@@ -255,14 +394,20 @@ Unattended-Upgrade::Automatic-Reboot-Time "02:00";
  Keep the downloaded deb packages after successful installs. By default
  these are removed after successful installs.
 
-* `Acquire::http::Dl-Limit` - integer (default:0)
+* `Acquire::http::Dl-Limit`, `Acquire::https::Dl-Limit` - integer (default:0)
 
- Use apt bandwidth limit feature when fetching the upgrades. The
- number is how many kb/sec apt is allowed to use.
+ Use apt bandwidth limit feature, the number is how many KiB/s apt is
+ allowed to use. These apt options (see `apt-transport-http(1)`) apply
+ to all apt downloads, not only to unattended-upgrades.
 
- Example - limit the download to 70kb/sec:
+ `Acquire::http::Dl-Limit` also limits https sources, but apt then
+ downloads from several https servers in parallel, each at the limit;
+ set `Acquire::https::Dl-Limit` too to download from one at a time.
+
+ Example - limit the download to 70 KiB/s:
  ```
  Acquire::http::Dl-Limit "70";
+ Acquire::https::Dl-Limit "70";
  ```
 
 * `Dpkg::Options` - list of strings

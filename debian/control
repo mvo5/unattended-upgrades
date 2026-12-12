@@ -2,7 +2,8 @@ Source: unattended-upgrades
 Maintainer: Michael Vogt <mvo@debian.org>
 Section: admin
 Priority: optional
-Build-Depends: debhelper (>= 9.20160709),
+Build-Depends: debhelper-compat (= 13),
+               dh-python,
                equivs,
                po-debconf,
                python3,
@@ -11,28 +12,25 @@ Build-Depends: debhelper (>= 9.20160709),
                python3-gi,
                python3-setuptools
 Build-Depends-Indep: python3-dev,
-                     python3-coverage,
+                     python3-coverage <!nocheck>,
                      python3-distro-info,
-                     python3-pytest,
-                     pycodestyle | pep8,
+                     python3-pytest <!nocheck>,
 #                    powermgmt-base, (tests disable on_ac_power checks)
-                     flake8,
-                     python3-apt (>= 1.9.6~),
-                     lsb-release
+                     flake8 <!nocheck>,
+                     mypy <!nocheck>,
+                     python3-apt (>= 1.9.6~)
 Standards-Version: 4.1.4
 Vcs-Git: https://github.com/mvo5/unattended-upgrades.git
 
 Package: unattended-upgrades
 Architecture: all
-Depends: ${shlibs:Depends},
-         ${misc:Depends},
+Depends: ${misc:Depends},
          debconf,
          python3,
          python3-apt (>= 1.9.6~),
          python3-dbus,
          python3-distro-info,
          ucf,
-         lsb-release,
          lsb-base,
          xz-utils
 Recommends: systemd-sysv | cron | cron-daemon | anacron

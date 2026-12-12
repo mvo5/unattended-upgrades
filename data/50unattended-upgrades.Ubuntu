@@ -11,7 +11,9 @@ Unattended-Upgrade::Allowed-Origins {
 	// available, the policy for updates is such that unattended-upgrades
 	// should also install from here by default.
 	"${distro_id}ESMApps:${distro_codename}-apps-security";
+	"${distro_id}ESMApps:${distro_codename}-apps-legacy-security";
 	"${distro_id}ESM:${distro_codename}-infra-security";
+	"${distro_id}ESM:${distro_codename}-infra-legacy-security";
 //	"${distro_id}:${distro_codename}-updates";
 //	"${distro_id}:${distro_codename}-proposed";
 //	"${distro_id}:${distro_codename}-backports";
@@ -22,7 +24,7 @@ Unattended-Upgrade::Package-Blacklist {
     // The following matches all packages starting with linux-
 //  "linux-";
 
-    // Use $ to explicitely define the end of a package name. Without
+    // Use $ to explicitly define the end of a package name. Without
     // the $, "libc6" would match all of them.
 //  "libc6$";
 //  "libc6-dev$";
@@ -43,7 +45,7 @@ Unattended-Upgrade::Package-Blacklist {
 // upgraded automatically. Valid values are "true", "false", and "auto".
 Unattended-Upgrade::DevRelease "auto";
 
-// This option allows you to control if on a unclean dpkg exit
+// This option allows you to control if on an unclean dpkg exit
 // unattended-upgrades will automatically run 
 //   dpkg --force-confold --configure -a
 // The default is true, to ensure updates keep getting installed
@@ -51,7 +53,7 @@ Unattended-Upgrade::DevRelease "auto";
 
 // Split the upgrade into the smallest possible chunks so that
 // they can be interrupted with SIGTERM. This makes the upgrade
-// a bit slower but it has the benefit that shutdown while a upgrade
+// a bit slower but it has the benefit that shutdown while an upgrade
 // is running is possible (with a small delay)
 //Unattended-Upgrade::MinimalSteps "true";
 
@@ -68,14 +70,19 @@ Unattended-Upgrade::DevRelease "auto";
 
 // Send email to this address for problems or packages upgrades
 // If empty or unset then no email is sent, make sure that you
-// have a working mail setup on your system. A package that provides
-// 'mailx' must be installed. E.g. "user@example.com"
+// have a working mail setup on your system. The mail is sent with
+// /usr/sbin/sendmail, provided by any mail transport agent, or with
+// /usr/bin/mail if there is no sendmail. E.g. "user@example.com"
 //Unattended-Upgrade::Mail "";
 
 // Set this value to one of:
-//    "always", "only-on-error" or "on-change"
+//    "always", "only-on-error", "on-change", "on-new-change" or "on-upgrade"
+// "on-new-change" is like "on-change", but a package that stays kept back
+// is reported once, and again only when a new version of it is kept back.
+// "on-upgrade" mails only when packages were upgraded or removed, or on
+// error; kept back packages are listed but never trigger a mail by themselves.
 // If this is not set, then any legacy MailOnlyOnError (boolean) value
-// is used to chose between "only-on-error" and "on-change"
+// is used to choose between "only-on-error" and "on-change"
 //Unattended-Upgrade::MailReport "on-change";
 
 // Remove unused automatically installed kernel-related packages
@@ -97,14 +104,29 @@ Unattended-Upgrade::DevRelease "auto";
 // when Unattended-Upgrade::Automatic-Reboot is set to true
 //Unattended-Upgrade::Automatic-Reboot-WithUsers "true";
 
+// Automatically reboot even if there are system users currently logged in
+// when Unattended-Upgrade::Automatic-Reboot is set to true, but
+// do not reboot if the root user or users with UID larger than 1000 are
+// logged in. This option is ignored if Unattended-Upgrade::Automatic-Reboot-WithUsers
+// is "true"
+//Unattended-Upgrade::Automatic-Reboot-WithSystemUsers "true";
+
+// A comma-separated list of users that are ignored when checking logged in
+// users for Automatic-Reboot-WithUsers and Automatic-Reboot-WithSystemUsers
+//Unattended-Upgrade::Automatic-Reboot-IgnoredUsers "Debian-gdm,sddm,lightdm";
+
 // If automatic reboot is enabled and needed, reboot at the specific
-// time instead of immediately
+// time instead of immediately. Logged in users are checked only when
+// the reboot is scheduled, so users who log in later do not block it
 //  Default: "now"
 //Unattended-Upgrade::Automatic-Reboot-Time "02:00";
 
 // Use apt bandwidth limit feature, this example limits the download
-// speed to 70kb/sec
+// speed to 70 KiB/s. These apt options apply to all apt downloads, not
+// only to unattended-upgrades. The http one also limits https, but
+// without the https one apt fetches from several https servers at once.
 //Acquire::http::Dl-Limit "70";
+//Acquire::https::Dl-Limit "70";
 
 // Enable logging to syslog. Default is False
 // Unattended-Upgrade::SyslogEnable "false";
@@ -112,9 +134,12 @@ Unattended-Upgrade::DevRelease "auto";
 // Specify syslog facility. Default is daemon
 // Unattended-Upgrade::SyslogFacility "daemon";
 
-// Download and install upgrades only on AC power
-// (i.e. skip or gracefully stop updates on battery)
-// Unattended-Upgrade::OnlyOnACPower "true";
+// Download and install upgrades on battery only while the average
+// charge of the batteries is at least this many percent
+// (i.e. skip or gracefully stop updates below that).
+// Set it to "ac-only" to only run on AC power, or to "0" to run
+// regardless of power source.
+// Unattended-Upgrade::MinBatteryLevel "40";
 
 // Download and install upgrades only on non-metered connection
 // (i.e. skip or gracefully stop updates on a metered connection)

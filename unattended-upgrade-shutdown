@@ -6,7 +6,7 @@
 # Balint Reczey <rbalint@ubuntu.com>
 #
 # unattended-upgrade-shutdown - helper that checks if a
-# unattended-upgrade is in progress and waits until it exists
+# unattended-upgrade is in progress and waits until it exits
 #
 # This file is part of unattended-upgrades
 #
@@ -25,7 +25,8 @@
 # Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 #
 
-import copy
+from __future__ import annotations
+
 import dbus
 import signal
 import sys
@@ -42,9 +43,14 @@ try:
     from gi.repository import GLib
 except ImportError:
     pass
+try:
+    import gi
+    gi.require_version("GLibUnix", "2.0")
+    from gi.repository import GLibUnix
+except (ImportError, ValueError):
+    pass
 
 from optparse import OptionParser, Values
-Values  # pyflakes
 from gettext import gettext as _
 from threading import Event
 
@@ -57,32 +63,28 @@ except Exception:
     sys.exit(0)
 
 
-def do_usplash(msg):
-    # type: (str) -> None
+def do_usplash(msg: str) -> None:
     if os.path.exists("/sbin/usplash_write"):
         logging.debug("Running usplash_write")
         subprocess.call(["/sbin/usplash_write", "TEXT", msg])
         subprocess.call(["/sbin/usplash_write", "PULSATE"])
 
 
-def do_plymouth(msg):
-    # type: (str) -> None
+def do_plymouth(msg: str) -> None:
     if os.path.exists("/bin/plymouth"):
         for line in msg.split("\n"):
             logging.debug("Running plymouth --text")
             subprocess.call(["/bin/plymouth", "message", "--text", line])
 
 
-def log_msg(msg, level=logging.WARN):
-    # type: (str, int) -> None
+def log_msg(msg: str, level: int = logging.WARN) -> None:
     """ helper that will print msg to usplash, plymouth, console """
     logging.log(level, msg)
     do_plymouth(msg)
     do_usplash(msg)
 
 
-def log_progress():
-    # type: () -> None
+def log_progress() -> None:
     """ helper to log the install progress (if any) """
     # wait a some seconds and try again
     msg = _("Unattended-upgrade in progress during shutdown, "
@@ -120,8 +122,7 @@ def exit_log_result(success):
 
 class UnattendedUpgradesShutdown():
 
-    def __init__(self, options):
-        # type: (Values) -> None
+    def __init__(self, options: Values) -> None:
         self.options = options
         self.max_delay = options.delay * 60
         self.iter_timer_set = False
@@ -195,13 +196,16 @@ class UnattendedUpgradesShutdown():
         return self.shutdown_pending
 
     def start_iterations(self):
-        if not self.iter_timer_set:
-            try:
+        try:
+            # PrepareForShutdown() and the stop signal both get here, one
+            # periodic timer is enough
+            if not self.iter_timer_set:
                 GLib.timeout_add(self.wait_period * 1000, self.iter)
-                # schedule first iteration immediately
-                GLib.timeout_add(0, lambda: self.iter() and False)
-            except NameError:
-                pass
+                self.iter_timer_set = True
+            # schedule an iteration immediately
+            GLib.timeout_add(0, lambda: self.iter() and False)
+        except NameError:
+            pass
 
     def run_polling(self, signal_handler):
         logging.warning(
@@ -231,8 +235,7 @@ class UnattendedUpgradesShutdown():
         """ delay shutdown and wait for PrepareForShutdown or other signals"""
 
         # set signal handlers
-        def signal_handler(signum, frame):
-            # type: (object) -> None
+        def signal_handler(signum: int, frame: object) -> None:
             logging.warning(
                 "SIGTERM or SIGHUP received, stopping unattended-upgrades "
                 "only if it is running")
@@ -246,9 +249,14 @@ class UnattendedUpgradesShutdown():
             self.run_polling(signal_handler)
             return
 
+        # GLib.unix_signal_add() is deprecated where GLibUnix.signal_add()
+        # exists, older GLib has no GLibUnix or only signal_add_full()
+        try:
+            signal_add = GLibUnix.signal_add
+        except (NameError, AttributeError):
+            signal_add = GLib.unix_signal_add
         for sig in (signal.SIGTERM, signal.SIGHUP):
-            GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, sig,
-                                 signal_handler, None, None)
+            signal_add(GLib.PRIORITY_DEFAULT, sig, signal_handler, None, None)
         if self.options.wait_for_signal:
             def prepare_for_shutdown_handler(active):
                 """ Handle PrepareForShutdown() """
@@ -301,7 +309,7 @@ class UnattendedUpgradesShutdown():
                 and apt_pkg.config.find_b(
                     "Unattended-Upgrade::InstallOnShutdown", False))
             if self.on_shutdown_mode:
-                env = copy.copy(os.environ)
+                env = os.environ.copy()
                 env["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"] = "1"
                 logging.debug("starting unattended-upgrades in shutdown mode")
                 self.on_shutdown_mode_uu_proc = subprocess.Popen(

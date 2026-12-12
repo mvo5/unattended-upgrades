@@ -48,6 +48,35 @@ class ExtractDpkgLogTestCase(TestBase):
         dpkg_log_content = get_dpkg_log_content(logfile_dpkg, start_time)
         self.assertEqual(dpkg_log_content, NEW_LOG)
 
+    def test_get_dpkg_log_content_skips_progress(self):
+        logfile_dpkg = os.path.join(self.tempdir, "apt-term.log")
+        start_time = LoggingDateTime.from_string("2014-10-28  10:00:00")
+        # dpkg translates the progress text, since dpkg 1.23 even in English
+        for text in ("(Reading database ... ",
+                     "(Reading database\u2026 ",
+                     "(Lese Datenbank ... "):
+            with self.subTest(text=text):
+                # as apt writes it: each update starts with "\r"
+                progress = "".join(
+                    "\r%s%d%%" % (text, n) for n in range(0, 101, 5))
+                with open(logfile_dpkg, "w", encoding="utf-8") as fp:
+                    fp.write(
+                        "Log started: 2014-10-28  10:00:00\n"
+                        "Selecting previously unselected package foo.\n"
+                        + text + progress + "\r" + text
+                        + "42 files and directories currently installed.)\n"
+                        "Preparing to unpack foo.deb ...\n"
+                        "Log ended: 2014-10-28  10:01:00\n")
+                with patch("gettext.dgettext", return_value=text):
+                    dpkg_log_content = get_dpkg_log_content(
+                        logfile_dpkg, start_time)
+                self.assertEqual(dpkg_log_content, dedent("""\
+                    Log started: 2014-10-28  10:00:00
+                    Selecting previously unselected package foo.
+                    Preparing to unpack foo.deb ...
+                    Log ended: 2014-10-28  10:01:00
+                    """))
+
 
 # note this is not a unittest.TestCase as it needs to be parameterized
 class CommonTestsForMailxAndSendmail(object):
@@ -64,6 +93,8 @@ class CommonTestsForMailxAndSendmail(object):
         # monkey patch to make it testable
         unattended_upgrade.REBOOT_REQUIRED_FILE = os.path.join(
             self.tempdir, "reboot-required")
+        unattended_upgrade.REBOOT_REQUIRED_PKGS_FILE = os.path.join(
+            self.tempdir, "reboot-required.pkgs")
         unattended_upgrade.MAIL_BINARY = "./no-mailx-binary-here"
         unattended_upgrade.SENDMAIL_BINARY = "./no-sendmail-binary-here"
         # setup mail
@@ -76,7 +107,8 @@ class CommonTestsForMailxAndSendmail(object):
         pkgs = ["2vcard"]
         res = successful
         result_str = "Result String"
-        pkgs_kept_back = {"Debian wheezy-security": ["linux-image"]}
+        pkgs_kept_back = unattended_upgrade.KeptPkgs(set)
+        pkgs_kept_back["Debian wheezy-security"].add("linux-image")
         pkgs_removed = ["telnet"]
         pkgs_kept_installed = ["hello"]
         # include some unicode chars here for good measure
@@ -109,8 +141,27 @@ Debian-Security']
         with open(os.path.join(self.tempdir, "mail.txt"), "rb") as fp:
             mail_txt = fp.read().decode("utf-8")
         self.assertTrue("[reboot required]" in mail_txt)
+        self.assertIn(
+            "Warning: A reboot is required to complete this upgrade, "
+            "or a previous one.\n\n", mail_txt)
         self._verify_common_mail_content(mail_txt)
         self.assertTrue("Packages that were upgraded:\n 2vcard" in mail_txt)
+
+    def test_summary_mail_reboot_packages(self):
+        with open(unattended_upgrade.REBOOT_REQUIRED_FILE, "w") as fp:
+            fp.write("")
+        with open(unattended_upgrade.REBOOT_REQUIRED_PKGS_FILE, "w") as fp:
+            fp.write("linux-image\n\n  linux-image  \n libc6\n")
+        send_summary_mail(*self._return_mock_data())
+        with open(os.path.join(self.tempdir, "mail.txt"), "rb") as fp:
+            mail_txt = fp.read().decode("utf-8")
+        self.assertIn(
+            "Warning: A reboot is required to complete this upgrade, "
+            "or a previous one.\n\n", mail_txt)
+        self.assertIn(
+            "The following packages require a reboot:\n"
+            " linux-image libc6\n\n", mail_txt)
+        self.assertEqual(mail_txt.count("linux-image"), 2)
 
     def test_summary_mail_no_reboot(self):
         send_summary_mail(*self._return_mock_data())
@@ -203,6 +254,22 @@ Debian-Security']
         self.assertTrue(
             "From: rootolv" in mail_txt, "missing From: in %s" % mail_txt)
 
+    def test_summary_mail_mailer_exits_early(self):
+        # the mailer fails without reading the mail, which is bigger than
+        # the pipe buffer
+        for name in ("MAIL_BINARY", "SENDMAIL_BINARY"):
+            if os.path.exists(getattr(unattended_upgrade, name)):
+                patcher = patch.object(unattended_upgrade, name, "/bin/false")
+                patcher.start()
+                self.addCleanup(patcher.stop)
+        (pkgs, res, result_str, pkgs_kept_back, pkgs_removed,
+         pkgs_kept_installed, mem_log, _) = self._return_mock_data()
+        with self.assertLogs(level="DEBUG") as logs:
+            send_summary_mail(pkgs, res, result_str, pkgs_kept_back,
+                              pkgs_removed, pkgs_kept_installed, mem_log,
+                              "dpkg log line\n" * 100000)
+        self.assertIn("DEBUG:root:mail returned: 1", logs.output)
+
     @patch("unattended_upgrade.run")
     def test_exception(self, mock_run):
         exception_string = "Test exception for email"
@@ -232,7 +299,7 @@ class MailxTestCase(CommonTestsForMailxAndSendmail, TestBase):
         CommonTestsForMailxAndSendmail._verify_common_mail_content(
             self, mail_txt)
         # setting this header with mailx is not possible so ensure
-        # we don't accidently try
+        # we don't accidentally try
         self.assertFalse('text/plain; charset="utf-8"' in mail_txt)
 
 
@@ -285,6 +352,120 @@ class SendmailTestCase(CommonTestsForMailxAndSendmail, TestBase):
             "'origin=3DDebian,archive=\n"\
             "=3Dstable,label=3DDebian-Security']"
         self.assertTrue(needle in log_data)
+
+
+class KeptBackMailTestCase(TestBase):
+    """ Unattended-Upgrade::MailReport and kept back packages, with run()
+        mocked """
+
+    def setUp(self):
+        TestBase.setUp(self)
+        self.rootdir = self.make_fake_aptroot(
+            template=os.path.join(self.testdir, "root.untrusted"))
+        self.mail_txt = os.path.join(self.tempdir, "mail.txt")
+        self.mailed_file = os.path.join(
+            self.rootdir, unattended_upgrade.KEPT_PACKAGES_MAILED_FILE)
+        for name, value in (
+                ("MAIL_BINARY", "./no-mailx-binary-here"),
+                ("SENDMAIL_BINARY", make_mock_sendmail(self.tempdir))):
+            patcher = patch.object(unattended_upgrade, name, value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        # main() reads the configuration from the fake root
+        self.addCleanup(apt_pkg.config.clear, "Unattended-Upgrade")
+
+    def configure(self, mail_report="on-change"):
+        with open(os.path.join(self.rootdir, "etc/apt/apt.conf"), "a") as fp:
+            fp.write('Unattended-Upgrade::Mail "root";\n')
+            fp.write('Unattended-Upgrade::MailReport "%s";\n' % mail_report)
+
+    def run_with_result(self, res):
+        """ run main() with the given result, return True if a mail was sent
+        """
+        if os.path.exists(self.mail_txt):
+            os.remove(self.mail_txt)
+        with patch("unattended_upgrade.run", return_value=res):
+            unattended_upgrade.main(MockOptions(), rootdir=self.rootdir)
+        return os.path.exists(self.mail_txt)
+
+    def run_with_kept_pkgs(self, kept):
+        """ run main() with nothing to upgrade and kept back the packages
+            in the given name: version dict, return True if a mail was sent
+        """
+        kept_pkgs = unattended_upgrade.KeptPkgs(set)
+        for pkg, version in kept.items():
+            kept_pkgs["Debian trixie-security"].add(pkg)
+            kept_pkgs.versions[pkg] = version
+        res = unattended_upgrade.UnattendedUpgradesResult(
+            True, "No packages found that can be upgraded unattended",
+            pkgs=[], pkgs_kept_back=kept_pkgs)
+        return self.run_with_result(res)
+
+    def test_kept_pkgs_versions(self):
+        self.mock_allowed_origins("origin=Ubuntu,archive=lucid-security")
+        cache = unattended_upgrade.UnattendedUpgradesCache(
+            rootdir=self.make_fake_aptroot(
+                template=os.path.join(self.testdir, "root.rewind")))
+        # nothing was upgraded, so every upgradable package is kept back
+        kept_pkgs = cache.find_kept_packages(dry_run=False)
+        self.assertEqual(
+            kept_pkgs.versions_set(),
+            {"test-package=2.0", "test2-package=2.0", "test3-package=2.0"})
+
+    def test_kept_back_mail_on_change(self):
+        self.configure("on-change")
+        self.assertTrue(self.run_with_kept_pkgs({"linux-image-amd64": "1"}))
+        self.assertTrue(self.run_with_kept_pkgs({"linux-image-amd64": "1"}))
+        self.assertFalse(os.path.exists(self.mailed_file))
+
+    def test_kept_back_mail_on_new_change(self):
+        self.configure("on-new-change")
+        self.assertTrue(self.run_with_kept_pkgs({"linux-image-amd64": "1"}))
+        with open(self.mailed_file) as fp:
+            self.assertEqual(fp.read(), "linux-image-amd64=1\n")
+        # nothing new
+        self.assertFalse(self.run_with_kept_pkgs({"linux-image-amd64": "1"}))
+        # a new version of a package that is still kept back
+        self.assertTrue(self.run_with_kept_pkgs({"linux-image-amd64": "2"}))
+        # a new package
+        self.assertTrue(self.run_with_kept_pkgs(
+            {"linux-image-amd64": "2", "linux-headers-amd64": "2"}))
+        # packages that are no longer kept back are forgotten
+        self.assertFalse(self.run_with_kept_pkgs(
+            {"linux-headers-amd64": "2"}))
+        self.assertTrue(self.run_with_kept_pkgs({"linux-image-amd64": "2"}))
+        self.assertFalse(self.run_with_kept_pkgs({}))
+        self.assertFalse(os.path.exists(self.mailed_file))
+
+    def test_kept_back_mail_on_new_change_after_failed_mail(self):
+        self.configure("on-new-change")
+        with patch.object(unattended_upgrade, "SENDMAIL_BINARY", "/bin/false"):
+            self.run_with_kept_pkgs({"linux-image-amd64": "1"})
+        self.assertFalse(os.path.exists(self.mailed_file))
+        self.assertTrue(self.run_with_kept_pkgs({"linux-image-amd64": "1"}))
+
+    def test_kept_back_mail_on_new_change_after_failed_run(self):
+        self.configure("on-new-change")
+        self.assertTrue(self.run_with_kept_pkgs({"linux-image-amd64": "1"}))
+        # a failed run mails its error without the kept back packages
+        self.assertTrue(self.run_with_result(
+            unattended_upgrade.UnattendedUpgradesResult(
+                False, "Lock could not be acquired")))
+        with open(self.mailed_file) as fp:
+            self.assertEqual(fp.read(), "linux-image-amd64=1\n")
+        self.assertFalse(self.run_with_kept_pkgs({"linux-image-amd64": "1"}))
+
+    def test_kept_back_mail_on_new_change_unusable_state_file(self):
+        self.configure("on-new-change")
+        # neither readable nor writable, even as root
+        os.makedirs(self.mailed_file)
+        self.assertTrue(self.run_with_kept_pkgs({"linux-image-amd64": "1"}))
+        self.assertTrue(self.run_with_kept_pkgs({"linux-image-amd64": "1"}))
+
+    def test_kept_back_mail_on_upgrade(self):
+        self.configure("on-upgrade")
+        self.assertFalse(self.run_with_kept_pkgs({"linux-image-amd64": "1"}))
+        self.assertFalse(os.path.exists(self.mailed_file))
 
 
 class SendmailAndMailxTestCase(SendmailTestCase):

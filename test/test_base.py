@@ -45,6 +45,8 @@ class TestBase(unittest.TestCase):
         unattended_upgrade.LOCK_FILE = os.path.join(self.tempdir, "u-u.lock")
         # reset apt config
         apt.apt_pkg.init_config()
+        # set by dry-run tests, init_config() does not reset it
+        apt.apt_pkg.config.clear("Debug::pkgDPkgPM")
         apt.apt_pkg.config.set("APT::Architecture", "amd64")
         # must be last
         self._saved_apt_conf = {}
@@ -65,6 +67,8 @@ class TestBase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, tmpdir)
         aptroot = os.path.join(tmpdir, "aptroot")
         shutil.copytree(template, aptroot)
+        # apt warns if this dir does not exist
+        os.makedirs(os.path.join(aptroot, "etc/apt/preferences.d"))
         # fake dpkg status
         mock_dpkg_status = os.path.join(aptroot, "var/lib/dpkg/status")
         with open(mock_dpkg_status, "a") as fp:
@@ -105,11 +109,12 @@ print(sys.argv)
         apt.apt_pkg.config.set("Dir::Bin::Dpkg", fake_dpkg)
         return aptroot
 
-    def mock_distro(self, distro_id, codename, descr):
+    def mock_distro(self, distro_id, codename, descr, release="1.0"):
         for attr, fake_value in [
             ("DISTRO_ID", distro_id),
             ("DISTRO_CODENAME", codename),
             ("DISTRO_DESC", descr),
+            ("DISTRO_RELEASE", release),
         ]:
             patcher = patch("unattended_upgrade.{}".format(attr), fake_value)
             patcher.start()

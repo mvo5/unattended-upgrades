@@ -22,20 +22,21 @@
 # Foundation, Inc., 59 Temple Place, Suite 330, Boston, MA  02111-1307  USA
 #
 
+from __future__ import annotations
+
 import atexit
+import collections.abc
 import contextlib
-import copy
 import datetime
 import errno
 import email.charset
+# workaround LP:2080940, email.errors changes as part of a security
+# update in python itself but is lazy loaded so import early to ensure
+import email.generator
 import fcntl
 import fnmatch
 import gettext
 import glob
-try:
-    from gi.repository.Gio import NetworkMonitor
-except ImportError:
-    pass
 import grp
 import inspect
 import io
@@ -46,28 +47,16 @@ import logging
 import logging.handlers
 import re
 import os
+import pwd
 import select
+import shlex
 import signal
 import socket
 import string
 import subprocess
 import sys
 import syslog
-
-try:
-    from typing import AbstractSet, cast, DefaultDict, Dict, Iterable, List
-    AbstractSet  # pyflakes
-    DefaultDict  # pyflakes
-    Dict  # pyflakes
-    Iterable  # pyflakes
-    List  # pyflakes
-    from typing import Optional, Set, Tuple, Union
-    Optional  # pyflakes
-    Set  # pyflakes
-    Tuple  # pyflakes
-    Union  # pyflakes
-except ImportError:
-    pass
+import tarfile
 
 from collections import defaultdict, namedtuple
 from datetime import date
@@ -84,6 +73,7 @@ from subprocess import (
     PIPE,
 )
 from textwrap import wrap
+from typing import IO, Any, Union, cast
 
 import apt
 import apt_inst
@@ -91,29 +81,86 @@ import apt_pkg
 
 import distro_info
 
+# workaround debian #1076097, it's unclear why we get the warning:
+# "DeprecationWarning: This process (pid=3710789) is multi-threaded,
+#  use of fork() may lead to deadlocks in the child."
+# because nothing u-u/pyhton-apt/apt are not using threading but
+# this is not useful to our users so suppress it.
+if not sys.warnoptions:
+    import warnings
+    warnings.filterwarnings("ignore", category=DeprecationWarning)
+
 
 # the reboot required flag file used by packages
 REBOOT_REQUIRED_FILE = "/var/run/reboot-required"
+REBOOT_REQUIRED_PKGS_FILE = "/var/run/reboot-required.pkgs"
 KEPT_PACKAGES_FILE = "var/lib/unattended-upgrades/kept-back"
+KEPT_PACKAGES_MAILED_FILE = "var/lib/unattended-upgrades/kept-back-mailed"
 MAIL_BINARY = "/usr/bin/mail"
 SENDMAIL_BINARY = "/usr/sbin/sendmail"
 USERS = "/usr/bin/users"
 
 
-# no py3 lsb_release in debian :/
-DISTRO_CODENAME = ""  # type: str
-DISTRO_DESC = ""  # type: str
-DISTRO_ID = ""  # type: str
+DISTRO_CODENAME: str = ""
+DISTRO_DESC: str = ""
+DISTRO_ID: str = ""
+DISTRO_RELEASE: str = ""
+
+OS_RELEASE_PATHS = ["/etc/os-release", "/usr/lib/os-release"]
 
 
-def init_distro_info():
-    global DISTRO_CODENAME, DISTRO_DESC, DISTRO_ID
-    DISTRO_CODENAME = subprocess.check_output(
-        ["lsb_release", "-c", "-s"], universal_newlines=True).strip()
-    DISTRO_DESC = subprocess.check_output(
-        ["lsb_release", "-d", "-s"], universal_newlines=True).strip()
-    DISTRO_ID = subprocess.check_output(
-        ["lsb_release", "-i", "-s"], universal_newlines=True).strip()
+def parse_os_release(paths: list[str] | None = None) -> dict[str, str]:
+    """Parse the first available os-release(5) file into a dict.
+
+    This is the same data lsb_release(1) reports on modern systems, so we
+    read it directly and avoid spawning lsb_release (and depending on the
+    lsb-release package being installed at all).
+    """
+    # TODO: drop this parser in favor of platform.freedesktop_os_release()
+    # once Python >= 3.10 is our minimum version, i.e. once Ubuntu 20.04
+    # (Python 3.8) is no longer supported. Note that the stdlib function
+    # takes no path argument, so the tests will need to mock it instead
+    # of passing "paths".
+    data: dict[str, str] = {}
+    for path in (paths or OS_RELEASE_PATHS):
+        try:
+            # os-release(5) files are UTF-8 regardless of the locale
+            f = open(path, encoding="utf-8")
+        except OSError:
+            # not just FileNotFoundError: this runs at import time and an
+            # unreadable file must not prevent u-u from starting
+            continue
+        with f:
+            for line in f:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                # values may be shell-quoted, see os-release(5)
+                try:
+                    tokens = shlex.split(value)
+                except ValueError:
+                    tokens = [value.strip("\"'")]
+                data[key.strip()] = tokens[0] if tokens else ""
+        break
+    return data
+
+
+def init_distro_info(paths: list[str] | None = None) -> None:
+    global DISTRO_CODENAME, DISTRO_DESC, DISTRO_ID, DISTRO_RELEASE
+    os_release = parse_os_release(paths)
+    # mimic the values lsb_release(1) derives from os-release
+    distro_id = os_release.get("ID", "")
+    # capitalize the first letter (e.g. "ubuntu" -> "Ubuntu")
+    distro_id = distro_id[:1].upper() + distro_id[1:]
+    # use NAME if it only differs from ID in capitalization
+    name = os_release.get("NAME", "")
+    if name and distro_id.lower() == name.lower():
+        distro_id = name
+    DISTRO_ID = distro_id or "n/a"
+    DISTRO_DESC = os_release.get("PRETTY_NAME", "n/a")
+    DISTRO_RELEASE = os_release.get("VERSION_ID", "n/a")
+    DISTRO_CODENAME = os_release.get("VERSION_CODENAME", "n/a")
 
 
 # init global distro info
@@ -133,7 +180,13 @@ LOCK_FILE = "/var/run/unattended-upgrades.lock"
 SIGNAL_STOP_REQUEST = False
 
 # messages to be logged only once
-logged_msgs = set()  # type: AbstractSet[str]
+logged_msgs: collections.abc.Set[str] = set()
+
+# keep the NetworkManager D-Bus query short so a slow NM never blocks long
+METERED_DBUS_TIMEOUT_MSEC = 2000
+
+POWER_SUPPLY_DIR = "/sys/class/power_supply"
+DEFAULT_MIN_BATTERY_LEVEL = 40
 
 NEVER_PIN = -32768
 
@@ -143,14 +196,12 @@ class LoggingDateTime:
     LOG_DATE_TIME_FMT = "%Y-%m-%d  %H:%M:%S"
 
     @classmethod
-    def as_string(cls):
-        # type: () -> str
+    def as_string(cls) -> str:
         """Return the current date and time as LOG_DATE_TIME_FMT string"""
         return datetime.datetime.now().strftime(cls.LOG_DATE_TIME_FMT)
 
     @classmethod
-    def from_string(cls, logstr):
-        # type: (str) -> datetime.datetime
+    def from_string(cls, logstr: str) -> datetime.datetime:
         """Take a LOG_DATE_TIME_FMT string and return datetime object"""
         return datetime.datetime.strptime(logstr, cls.LOG_DATE_TIME_FMT)
 
@@ -174,83 +225,70 @@ class PluginDataPostrun(dict):
     It can be used as a dict or as a dataclass like object.
     """
 
-    def __init__(self, dict):
-        # type: (dict) -> None
+    def __init__(self, dict: dict) -> None:
         self.update(dict)
 
     @property
-    def plugin_api(self):
-        # type: () -> str
+    def plugin_api(self) -> str:
         """The API for the plugin interface.
 
-        Major versions break compatiblity, minor versions only add fields.
+        Major versions break compatibility, minor versions only add fields.
         """
         return self["plugin_api"]
 
     @property
-    def hostname(self):
-        # type: () -> Optional[str]
+    def hostname(self) -> str | None:
         """The hostname of the system that u-u ran on"""
         return self["hostname"]
 
     @property
-    def success(self):
-        # type: () -> bool
+    def success(self) -> bool:
         """Boolean state if u-u ran successfully"""
         return self["success"]
 
     @property
-    def result(self):
-        # type: () -> str
+    def result(self) -> str:
         """The result of the operation as a human readable string"""
         return self["result"]
 
     @property
-    def packages_upgraded(self):
-        # type () -> List[str]
+    def packages_upgraded(self) -> list[str]:
         """List of strings with the package names that got upgraded"""
-        return self.get("packages_upgraded")
+        return self["packages_upgraded"]
 
     @property
-    def packages_kept_back(self):
-        # type () -> List[str]
+    def packages_kept_back(self) -> list[str]:
         """List of strings with the package names that were held back"""
-        return self.get("packages_kept_back")
+        return self["packages_kept_back"]
 
     @property
-    def packages_removed(self):
-        # type () -> List[str]
+    def packages_removed(self) -> list[str]:
         """List of strings with the package names that got removed"""
-        return self.get("packages_removed")
+        return self["packages_removed"]
 
     @property
-    def packages_kept_installed(self):
-        # type () -> List[str]
+    def packages_kept_installed(self) -> list[str]:
         """List of strings with the package names that are kept on hold"""
-        return self.get("packages_kept_installed")
+        return self["packages_kept_installed"]
 
     @property
-    def reboot_required(self):
-        # type () -> boolean
+    def reboot_required(self) -> bool:
         """Boolean value if a reboot is required"""
-        return self.get("reboot_required")
+        return self["reboot_required"]
 
     @property
-    def log_dpkg(self):
-        # type () -> str
+    def log_dpkg(self) -> str:
         """The full dpkg output as a string"""
-        return self.get("log_dpkg")
+        return self["log_dpkg"]
 
     @property
-    def log_unattended_upgrades(self):
-        # type () -> Optional[str]
+    def log_unattended_upgrades(self) -> str | None:
         """The full unattended-upgrades log output as a string"""
         return self.get("log_unattended_upgrades")
 
 
 class PluginManager:
-    def __init__(self):
-        # type: () -> None
+    def __init__(self) -> None:
         _plugin_dirs = [
             "/etc/unattended-upgrades/plugins/",
             "/usr/share/unattended-upgrades/plugins",
@@ -264,8 +302,7 @@ class PluginManager:
             _plugin_dirs.extend(env_plugin_path.split(":"))
         self._plugins = self._load_plugins(_plugin_dirs)
 
-    def _load_plugins(self, paths):
-        # type: (List[str]) -> AbstractSet[object]
+    def _load_plugins(self, paths: list[str]) -> collections.abc.Set[object]:
         logging.debug("loading plugins from {}".format(paths))
         plugins = set()
         for path in paths:
@@ -280,7 +317,7 @@ class PluginManager:
                     assert isinstance(plugin_spec.loader, Loader)
                     plugin_spec.loader.exec_module(mod)
                 except Exception as e:
-                    logging.warn("cannot load plugin %s", e)
+                    logging.warning("cannot load plugin %s", e)
                     continue
                 for __, member in inspect.getmembers(mod):
                     # required class name prefix
@@ -301,8 +338,10 @@ class PluginManager:
                     logging.warning('cannot run "%s" in plugin %s: %s' % (
                         func_name, plugin, e))
 
-    def postrun(self, res, uu_log, dpkg_log):
-        # type: (UnattendedUpgradesResult, Optional[StringIO], str) -> None
+    def postrun(self,
+                res: UnattendedUpgradesResult,
+                uu_log: StringIO | None,
+                dpkg_log: str) -> None:
 
         # this gets the current function name (e.g. "postrun")
         func_name = sys._getframe().f_code.co_name
@@ -339,9 +378,8 @@ class PluginManager:
 
 class UnattendedUpgradesCache(apt.Cache):
 
-    def __init__(self, rootdir):
-        # type: (str) -> None
-        self._cached_candidate_pkgnames = set()  # type: Set[str]
+    def __init__(self, rootdir: str) -> None:
+        self._cached_candidate_pkgnames: set[str] = set()
 
         self.allowed_origins = get_allowed_origins()
         logging.info(_("Allowed origins are: %s"),
@@ -355,10 +393,22 @@ class UnattendedUpgradesCache(apt.Cache):
             "Unattended-Upgrade::Package-Whitelist")
         self.strict_whitelist = apt_pkg.config.find_b(
             "Unattended-Upgrade::Package-Whitelist-Strict", False)
-        logging.info(_("Initial whitelist (%s): %s"),
-                     "strict" if self.strict_whitelist else "not strict",
-                     " ".join(self.whitelist))
-        apt.Cache.__init__(self, rootdir=rootdir)
+        if self.strict_whitelist:
+            logging.info(_("Initial whitelist (strict): %s"),
+                         " ".join(self.whitelist))
+        else:
+            logging.info(_("Initial whitelist (not strict): %s"),
+                         " ".join(self.whitelist))
+        if rootdir == "/":
+            # apt.Cache would read the apt config again and add every list
+            # entry (e.g. the DPkg hooks) a second time, but it would also
+            # create the partial dir for the downloads, which apt only
+            # creates on its own runs (e.g. with /var/cache/apt on tmpfs)
+            os.makedirs(os.path.join(apt_pkg.config.find_dir(
+                "Dir::Cache::archives"), "partial"), exist_ok=True)
+            apt.Cache.__init__(self)
+        else:
+            apt.Cache.__init__(self, rootdir=rootdir)
 
         # pre-heat lazy-loaded modules to avoid crash on python upgrade
         datetime.datetime.strptime("", "")
@@ -375,21 +425,21 @@ class UnattendedUpgradesCache(apt.Cache):
             logging.debug("Using %s regexp to find running kernel packages",
                           self.running_kernel_pkgs_regexp.pattern)
 
-    def find_better_version(self, pkg):
-        # type (apt.Package) -> apt.package.Version
-        if pkg.is_installed and pkg.versions[0] > pkg.installed:
+    def find_better_version(self, pkg: apt.Package
+                            ) -> apt.package.Version | None:
+        installed = pkg.installed
+        if installed and pkg.versions[0] > installed:
             logging.debug(
                 "Package %s has a higher version available, checking if it is "
                 "from an allowed origin and is not pinned down.", pkg.name)
             for v in pkg.versions:
-                if pkg.installed < v \
-                   and pkg.installed.policy_priority <= v.policy_priority \
+                if installed < v \
+                   and installed.policy_priority <= v.policy_priority \
                    and is_in_allowed_origin(v, self.allowed_origins):
                     return v
         return None
 
-    def find_kept_packages(self, dry_run):
-        # type: (bool) -> KeptPkgs
+    def find_kept_packages(self, dry_run: bool) -> KeptPkgs:
         """ Find kept packages not collected already """
 
         kept_packages = KeptPkgs(set)
@@ -408,41 +458,38 @@ class UnattendedUpgradesCache(apt.Cache):
                 kept_packages.add(pkg, better_version, self)
         return kept_packages
 
-    def kept_package_excuse(self, pkg,          # apt.Package
-                            blacklist,          # type: List[str]
-                            whitelist,          # type: List[str]
-                            strict_whitelist,   # type: bool
-                            better_version      # type: apt.package.Version
-                            ):
-        # type: (...) -> str
+    def kept_package_excuse(self, pkg: apt_pkg.Package,
+                            blacklist: list[str],
+                            whitelist: list[str],
+                            strict_whitelist: bool,
+                            better_version: apt.package.Version
+                            ) -> str:
         """ Log the excuse the package is kept back for """
         if pkg.selected_state == apt_pkg.SELSTATE_HOLD:
             return _("Package %s is marked to be held back.") % pkg.name
         elif is_pkgname_in_blacklist(pkg.name, blacklist):
             return _("Package %s is blacklisted.") % pkg.name
-        elif whitelist:
+        elif whitelist and not is_pkgname_in_whitelist(pkg.name, whitelist):
             if strict_whitelist:
-                if not is_pkgname_in_whitelist(pkg.name, whitelist):
-                    return (_(
-                        "Package %s is not on the strict whitelist.")
-                        % pkg.name)
-                else:
-                    if not is_pkgname_in_whitelist(pkg.name, whitelist):
-                        return (_(
-                            "Package %s is not whitelisted and it is not a"
-                            " dependency of a whitelisted package.")
-                            % pkg.name)
+                return (_(
+                    "Package %s is not on the strict whitelist.")
+                    % pkg.name)
+            return (_(
+                "Package %s is not whitelisted and it is not a"
+                " dependency of a whitelisted package.")
+                % pkg.name)
         elif not any([o.trusted for o in better_version.origins]):
             return _("Package %s's origin is not trusted.") % pkg.name
         return (_("Package %s is kept back because a related package"
                   " is kept back or due to local apt_preferences(5).")
                 % pkg.name)
 
-    def pinning_from_regex_list(self, regexps, priority):
-        # type: (List[str], int) -> List[PkgPin]
+    def pinning_from_regex_list(self,
+                                regexps: list[str],
+                                priority: int) -> list[PkgPin]:
         """ Represent blacklist as Python regexps as list of pkg pinnings"""
 
-        pins = []  # type: List[PkgPin]
+        pins: list[PkgPin] = []
         for regex in regexps:
             if python_regex_is_posix(regex):
                 pins.append(PkgPin('/^' + regex + '/', priority))
@@ -455,14 +502,13 @@ class UnattendedUpgradesCache(apt.Cache):
                         pins.append(PkgPin(pkg.name, priority))
         return pins
 
-    def pinning_from_config(self):
-        # type: () -> List[Union[PkgPin, PkgFilePin]]
+    def pinning_from_config(self) -> list[PkgPin | PkgFilePin]:
         """ Represent configuration as list of pinnings
 
             Assumes self.allowed_origins to be already set.
         """
 
-        pins = []  # type: List[Union[PkgPin, PkgFilePin]]
+        pins: list[PkgPin | PkgFilePin] = []
 
         # mark not allowed origins with 'never' pin
         for pkg_file in self._cache.file_list:  # type: ignore
@@ -500,8 +546,7 @@ class UnattendedUpgradesCache(apt.Cache):
 
         return pins
 
-    def apply_pinning(self, pins):
-        # type: (List[Union[PkgPin, PkgFilePin]]) -> None
+    def apply_pinning(self, pins: list[PkgPin | PkgFilePin]) -> None:
         """ Apply the list of pins """
 
         policy = self._depcache.policy
@@ -517,14 +562,12 @@ class UnattendedUpgradesCache(apt.Cache):
                 policy.set_priority(pkg_files[pin.id],  # type: ignore
                                     pin.priority)
 
-    def open(self, progress=None):
-        # type: (Optional[apt.progress.base.OpProgress]) -> None
+    def open(self, progress: apt.progress.base.OpProgress | None = None) -> None:
         apt.Cache.open(self, progress)
         # apply pinning generated from unattended-upgrades configuration
         self.apply_pinning(self.pinning_from_config())
 
-    def adjust_candidate(self, pkg):
-        # type: (apt.Package) -> bool
+    def adjust_candidate(self, pkg: apt.Package) -> bool:
         """ Adjust origin and return True if adjustment took place
 
             This is needed when e.g. a package is available in
@@ -570,7 +613,7 @@ class UnattendedUpgradesCache(apt.Cache):
            Note that as a side effect more package's candidate can be
            adjusted than only the one's in the final changes set.
         """
-        new_pkgs_to_adjust = []  # List[str]
+        new_pkgs_to_adjust: list[str] = []
 
         if not is_pkg_change_allowed(pkg, self.blacklist, self.whitelist,
                                      self.strict_whitelist):
@@ -642,18 +685,16 @@ class LogInstallProgress(apt.progress.base.InstallProgress):
         (/var/run/unattended-upgrades.progress by default)
     """
 
-    def __init__(self, logfile_dpkg, verbose=False,
-                 progress_log="var/run/unattended-upgrades.progress"):
-        # type: (str, bool, str) -> None
+    def __init__(self, logfile_dpkg: str, verbose: bool = False,
+                 progress_log: str = "var/run/unattended-upgrades.progress") -> None:
         apt.progress.base.InstallProgress.__init__(self)
         self.logfile_dpkg = logfile_dpkg
         self.progress_log = os.path.join(apt_pkg.config.find_dir("Dir"),
                                          progress_log)
         self.verbose = verbose
-        self.output_logfd = None  # type: Optional[int]
+        self.output_logfd: int | None = None
 
-    def status_change(self, pkg, percent, status):
-        # type: (str, float, str) -> None
+    def status_change(self, pkg: str, percent: float, status: str) -> None:
         with open(self.progress_log, "w") as f:
             f.write(_("Progress: %s %% (%s)") % (percent, pkg))
 
@@ -691,22 +732,19 @@ class LogInstallProgress(apt.progress.base.InstallProgress):
                     if error_count > 1:
                         print("ERROR: os.close(%s): %s" % (fd, e))
 
-    def _redirect_stdin(self):
-        # type: () -> None
+    def _redirect_stdin(self) -> None:
         REDIRECT_INPUT = os.devnull
         fd = os.open(REDIRECT_INPUT, os.O_RDWR)
         os.dup2(fd, 0)
 
-    def _redirect_output(self):
-        # type: () -> None
+    def _redirect_output(self) -> None:
         # do not create log in dry-run mode, just output to stdout/stderr
         if not apt_pkg.config.find_b("Debug::pkgDPkgPM", False):
             logfd = self._get_logfile_dpkg_fd()
             os.dup2(logfd, 1)
             os.dup2(logfd, 2)
 
-    def _get_logfile_dpkg_fd(self):
-        # type: () -> int
+    def _get_logfile_dpkg_fd(self) -> int:
         logfd = os.open(
             self.logfile_dpkg, os.O_RDWR | os.O_APPEND | os.O_CREAT, 0o640)
         try:
@@ -716,14 +754,12 @@ class LogInstallProgress(apt.progress.base.InstallProgress):
             pass
         return logfd
 
-    def update_interface(self):
-        # type: () -> None
+    def update_interface(self) -> None:
         # call super class first
         apt.progress.base.InstallProgress.update_interface(self)
         self._do_verbose_output_if_needed()
 
-    def _do_verbose_output_if_needed(self):
-        # type: () -> None
+    def _do_verbose_output_if_needed(self) -> None:
         # if we are in debug mode, nothing to be more verbose about
         if apt_pkg.config.find_b("Debug::pkgDPkgPM", False):
             return
@@ -742,14 +778,12 @@ class LogInstallProgress(apt.progress.base.InstallProgress):
             # output to stdout in verbose mode only
             os.write(1, os.read(self.output_logfd, 1024))
 
-    def _log_in_dpkg_log(self, msg):
-        # type: (str) -> None
+    def _log_in_dpkg_log(self, msg: str) -> None:
         logfd = self._get_logfile_dpkg_fd()
         os.write(logfd, msg.encode("utf-8"))
         os.close(logfd)
 
-    def finish_update(self):
-        # type: () -> None
+    def finish_update(self) -> None:
         self._log_in_dpkg_log("Log ended: %s\n\n"
                               % LoggingDateTime.as_string())
 
@@ -762,8 +796,7 @@ class LogInstallProgress(apt.progress.base.InstallProgress):
         if hasattr(self, "write_stream"):
             self.write_stream.close()
 
-    def fork(self):
-        # type: () -> int
+    def fork(self) -> int:
         self._log_in_dpkg_log("Log started: %s\n"
                               % LoggingDateTime.as_string())
         pid = os.fork()
@@ -774,40 +807,30 @@ class LogInstallProgress(apt.progress.base.InstallProgress):
         return pid
 
 
-class Unlocked:
-    """
-    Context manager for unlocking the apt lock while cache.commit() is run
-    """
-
-    def __enter__(self):
-        # type: () -> None
-        try:
-            apt_pkg.pkgsystem_unlock_inner()
-        except Exception:
-            # earlier python-apt used to leak lock
-            logging.warning("apt_pkg.pkgsystem_unlock() failed due to not "
-                            "holding the lock but trying to continue")
-            pass
-
-    def __exit__(self, exc_type, exc_value, exc_tb):
-        # type: (object, object, object) -> None
-        apt_pkg.pkgsystem_lock_inner()
-
-
 class KeptPkgs(defaultdict):
     """
     Packages to keep by highest allowed pretty-printed origin
 
     """
-    def add(self, pkg,  # type: apt.Package
-            version,    # type: apt.package.Version
-            cache       # type: UnattendedUpgradesCache
-            ):
-        # type: (...) -> None
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # the version kept back for each package
+        self.versions: dict[str, str] = {}
+
+    def add(self, pkg: apt.Package,
+            version: apt.package.Version,
+            cache: UnattendedUpgradesCache
+            ) -> None:
         for origin in version.origins:
             if is_allowed_origin(origin, cache.allowed_origins):
                 self[origin.origin + " " + origin.archive].add(pkg.name)
+                self.versions[pkg.name] = version.version
                 return
+
+    def versions_set(self) -> set[str]:
+        """ Return the kept back packages as "name=version" strings """
+        return set("%s=%s" % (pkg, self.versions.get(pkg, ""))
+                   for origin_pkgs in self.values() for pkg in origin_pkgs)
 
 
 class UnattendedUpgradesResult:
@@ -816,15 +839,14 @@ class UnattendedUpgradesResult:
     run
     """
     def __init__(self,
-                 success,                 # type: bool
-                 result_str="",           # type: str
-                 pkgs=[],                 # type: List[str]
-                 pkgs_kept_back=KeptPkgs(set),     # type: KeptPkgs
-                 pkgs_removed=[],         # type: List[str]
-                 pkgs_kept_installed=[],  # type: List[str]
-                 update_stamp=False       # type: bool
-                 ):
-        # type: (...) -> None
+                 success: bool,
+                 result_str: str = "",
+                 pkgs: list[str] = [],
+                 pkgs_kept_back: KeptPkgs = KeptPkgs(set),
+                 pkgs_removed: list[str] = [],
+                 pkgs_kept_installed: list[str] = [],
+                 update_stamp: bool = False
+                 ) -> None:
         self.success = success
         self.result_str = result_str
         self.pkgs = pkgs
@@ -834,8 +856,7 @@ class UnattendedUpgradesResult:
         self.update_stamp = update_stamp
 
 
-def is_dpkg_journal_dirty():
-    # type: () -> bool
+def is_dpkg_journal_dirty() -> bool:
     """
     Return True if the dpkg journal is dirty
     (similar to debSystem::CheckUpdates)
@@ -849,28 +870,188 @@ def is_dpkg_journal_dirty():
     return False
 
 
-def reboot_required():
-    # type: () -> bool
+def fix_interrupted_dpkg(options: Options, install_on_shutdown: bool) -> None:
+    """
+    Run "dpkg --configure -a" on a dirty dpkg journal, this has to happen
+    before apt_pkg.pkgsystem_lock() as apt refuses to lock in that case
+    """
+    if options.dry_run or options.download_only:
+        logging.debug("Unclean dpkg state, but not trying to correct it "
+                      "in dry-run or download-only mode")
+        return
+    if install_on_shutdown:
+        logging.debug("Unclean dpkg state, but not trying to correct it "
+                      "before the install on shutdown")
+        return
+    # a running package manager leaves entries in the journal as well
+    # (LP: #754330), hold the frontend lock like apt does while dpkg runs
+    admindir = os.path.dirname(apt_pkg.config.find_file("Dir::State::status"))
+    lockfd = apt_pkg.get_lock(os.path.join(admindir, "lock-frontend"), False)
+    if lockfd < 0:
+        logging.debug("Unclean dpkg state, but locked, another package "
+                      "manager working?")
+        return
+    logging.warning(_("Unclean dpkg state detected, trying to correct"))
+    print(_("Unclean dpkg state detected, trying to correct"))
+    env = os.environ.copy()
+    env["DPKG_FRONTEND_LOCKED"] = "1"
+    try:
+        output = subprocess.check_output(
+            ["dpkg", "--force-confold", "--configure", "-a"],
+            env=env,
+            stderr=subprocess.STDOUT,
+            universal_newlines=True)
+    except subprocess.CalledProcessError as e:
+        output = e.output
+    finally:
+        os.close(lockfd)
+    logging.warning(_("dpkg --configure -a output:\n%s"), output)
+
+
+def reboot_required() -> bool:
     return os.path.isfile(REBOOT_REQUIRED_FILE)
 
 
-def signal_handler(signal, frame):
-    # type: (int, object) -> None
-    logging.warning("SIGTERM received, will stop")
+def signal_handler(signum: int, frame: object) -> None:
     global SIGNAL_STOP_REQUEST
+    # unattended-upgrade-shutdown repeats the signal until the run ends
+    if not SIGNAL_STOP_REQUEST:
+        logging.warning("Signal %s received, will stop", signum)
     SIGNAL_STOP_REQUEST = True
 
 
-def log_once(msg):
-    # type: (str) -> None
-    global logged_msgs
+def log_once(msg: str, level: int = logging.INFO) -> None:
     if msg not in logged_msgs:
-        logging.info(msg)
+        logging.log(level, msg)
         logged_msgs.add(msg)  # type: ignore
 
 
-def should_stop():
-    # type: () -> bool
+def is_metered_connection() -> bool | None:
+    """Return whether the active network connection is metered.
+
+    Returns True/False, or None when it cannot be determined (python3-gi
+    missing or NetworkManager not reachable on the system bus).
+
+    Queries NetworkManager's "Metered" D-Bus property directly rather than via
+    Gio.NetworkMonitor.get_default(), which on hosts without NetworkManager
+    dumps the entire kernel route table -- prohibitively expensive on machines
+    carrying a full BGP table (LP: #2157046, GH: #404).
+    """
+    try:
+        from gi.repository import Gio, GLib
+    except ImportError:
+        log_once(_("Checking if connection is metered is skipped. Please "
+                   "install python3-gi package to detect metered "
+                   "connections and skip downloading updates."))
+        return None
+    try:
+        bus = Gio.bus_get_sync(Gio.BusType.SYSTEM, None)
+        ret = bus.call_sync(
+            "org.freedesktop.NetworkManager",
+            "/org/freedesktop/NetworkManager",
+            "org.freedesktop.DBus.Properties",
+            "Get",
+            GLib.Variant("(ss)",
+                         ("org.freedesktop.NetworkManager", "Metered")),
+            GLib.VariantType("(v)"),
+            Gio.DBusCallFlags.NO_AUTO_START,
+            METERED_DBUS_TIMEOUT_MSEC,
+            None)
+    except GLib.Error as e:
+        # no system bus, or NetworkManager not running (e.g. ifupdown)
+        not_available = (
+            e.matches(Gio.io_error_quark(), Gio.IOErrorEnum.NOT_FOUND)
+            or e.matches(Gio.dbus_error_quark(),
+                         Gio.DBusError.NAME_HAS_NO_OWNER))
+        log_once(_("Checking if connection is metered is skipped because "
+                   "NetworkManager could not be queried: %s") % str(e),
+                 logging.DEBUG if not_available else logging.INFO)
+        return None
+    # NMMetered enum: 1 = YES, 3 = GUESS_YES are metered
+    return ret.unpack()[0] in (1, 3)
+
+
+def read_power_supply_attr(supply: str, attr: str) -> str | None:
+    try:
+        with open(os.path.join(supply, attr)) as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def get_battery_level() -> int | None:
+    """
+    Return the average charge in percent of the system batteries, or None
+    if any of them can not be read.
+    """
+    levels: list[int] = []
+    for supply in glob.glob(os.path.join(POWER_SUPPLY_DIR, "*")):
+        if read_power_supply_attr(supply, "type") != "Battery":
+            continue
+        # skip batteries of peripherals like mice and keyboards
+        if read_power_supply_attr(supply, "scope") == "Device":
+            continue
+        # skip empty battery bays
+        if read_power_supply_attr(supply, "present") == "0":
+            continue
+        capacity = read_power_supply_attr(supply, "capacity")
+        if capacity is None or not capacity.isdigit():
+            return None
+        levels.append(int(capacity))
+    if not levels:
+        return None
+    return sum(levels) // len(levels)
+
+
+def get_min_battery_level() -> int | None:
+    """
+    Return the battery charge in percent needed to upgrade on battery, or
+    None if upgrades should only run on AC power.
+    """
+    value = apt_pkg.config.find("Unattended-Upgrade::MinBatteryLevel")
+    if not value:
+        if not apt_pkg.config.find("Unattended-Upgrade::OnlyOnACPower"):
+            return DEFAULT_MIN_BATTERY_LEVEL
+        if apt_pkg.config.find_b("Unattended-Upgrade::OnlyOnACPower", True):
+            return None
+        return 0
+    if apt_pkg.config.find("Unattended-Upgrade::OnlyOnACPower"):
+        log_once(_("Both MinBatteryLevel and OnlyOnACPower are set, "
+                   "ignoring OnlyOnACPower"), logging.WARNING)
+    if value == "ac-only":
+        return None
+    try:
+        if 0 <= int(value) <= 100:
+            return int(value)
+    except ValueError:
+        pass
+    log_once(_("Invalid MinBatteryLevel \"%s\", upgrading only on AC power")
+             % value, logging.WARNING)
+    return None
+
+
+def battery_charged_enough(min_level: int | None) -> bool:
+    """
+    Return True if the batteries are charged at least min_level percent.
+    None means only on AC power, so never.
+    """
+    if min_level is None:
+        return False
+    level = get_battery_level()
+    if level is None:
+        log_once(_("Battery charge level could not be read"),
+                 logging.WARNING)
+        return False
+    if level < min_level:
+        logging.info(_("Battery charge is %d%%, below %d%%") % (
+            level, min_level))
+        return False
+    log_once(_("On battery power, charge is %d%%, at least %d%%") % (
+        level, min_level))
+    return True
+
+
+def should_stop() -> bool:
     """
     Return True if u-u needs to stop due to signal received or due to the
     system started to run on battery.
@@ -879,55 +1060,65 @@ def should_stop():
         logging.warning("SIGNAL received, stopping")
         return True
     try:
-        if apt_pkg.config.find_b("Unattended-Upgrade::OnlyOnACPower", True) \
-           and subprocess.call("on_ac_power") == 1:
+        min_level = get_min_battery_level()
+        if min_level != 0 \
+           and subprocess.call("on_ac_power") == 1 \
+           and not battery_charged_enough(min_level):
             logging.warning("System is on battery power, stopping")
             return True
-    except FileNotFoundError:
+    except (FileNotFoundError, PermissionError):
         log_once(
             _("Checking if system is running on battery is skipped. Please "
               "install powermgmt-base package to check power status and skip "
               "installing updates when the system is running on battery."))
     if apt_pkg.config.find_b(
             "Unattended-Upgrade::Skip-Updates-On-Metered-Connections", True):
-        try:
-            if NetworkMonitor.get_network_metered(
-                    NetworkMonitor.get_default()):
-                logging.warning(_("System is on metered connection, stopping"))
-                return True
-        except NameError:
-            log_once(_("Checking if connection is metered is skipped. Please "
-                       "install python3-gi package to detect metered "
-                       "connections and skip downloading updates."))
+        if is_metered_connection():
+            logging.warning(_("System is on metered connection, stopping"))
+            return True
     return False
 
 
-def substitute(line):
-    # type: (str) -> str
-    """ substitude known mappings and return a new string
+def substitute(line: str) -> str:
+    """ substitute known mappings and return a new string
 
-    Currently supported ${distro-release}
+    Currently supported: ${distro_id}, ${distro_codename} and
+    ${distro_release}
     """
     mapping = {"distro_codename": get_distro_codename(),
-               "distro_id": get_distro_id()}
+               "distro_id": get_distro_id(),
+               "distro_release": get_distro_release()}
     return string.Template(line).substitute(mapping)
 
 
-def get_distro_codename():
-    # type: () -> str
+def get_distro_codename() -> str:
     return DISTRO_CODENAME
 
 
-def get_distro_id():
-    # type: () -> str
+def get_distro_id() -> str:
     return DISTRO_ID
 
 
-def allow_marking_fallback():
-    # type: () -> bool
+def get_distro_release() -> str:
+    return DISTRO_RELEASE
+
+
+def allow_marking_fallback() -> bool:
     return apt_pkg.config.find_b(
         "Unattended-Upgrade::Allow-APT-Mark-Fallback",
         get_distro_codename() != "sid")
+
+
+# The version part of a versioned kernel package name (or of "uname -r"),
+# i.e. everything up to but excluding the trailing "-<flavour>".  It is the
+# upstream "X.Y.Z" followed by either the classic "-<ABI>" number used by
+# Debian/Ubuntu (e.g. linux-image-6.1.0-9-amd64, linux-image-5.15.0-1021-kvm)
+# or the Debian revision baked into the package name of newer (trixie+)
+# kernels (e.g. linux-image-6.12.90+deb13.1-amd64, +deb13, +deb13+1). See #395.
+# Note that "[0-9]" is used on purpose instead of "\d", the latter also
+# matches non-ASCII digits.
+KERNEL_VERSION_REGEXP = (r"[1-9][0-9]*\.[0-9]+\.[0-9]+"
+                         r"(-[0-9]+|\+deb[0-9]+([+.][0-9]+)?)")
 
 
 def versioned_kernel_pkgs_regexp():
@@ -935,7 +1126,7 @@ def versioned_kernel_pkgs_regexp():
         "APT::VersionedKernelPackages")
     if apt_versioned_kernel_pkgs:
         return re.compile("(" + "|".join(
-            ["^" + p + "-[1-9][0-9]*\\.[0-9]+\\.[0-9]+-[0-9]+(-.+)?$"
+            [f"^{p}-{KERNEL_VERSION_REGEXP}(-.+)?$"
              for p in apt_versioned_kernel_pkgs]) + ")")
     else:
         return None
@@ -950,7 +1141,7 @@ def running_kernel_pkgs_regexp():
         kernel_escaped = re.escape(running_kernel_version)
         try:
             kernel_noflavor_escaped = re.escape(
-                re.match("[1-9][0-9]*\\.[0-9]+\\.[0-9]+-[0-9]+",
+                re.match(KERNEL_VERSION_REGEXP,
                          running_kernel_version)[0])
             return re.compile("(" + "|".join(
                 [("^" + p + "-" + kernel_escaped + "$|^"
@@ -965,14 +1156,13 @@ def running_kernel_pkgs_regexp():
         return None
 
 
-def get_allowed_origins_legacy():
-    # type: () -> List[str]
+def get_allowed_origins_legacy() -> list[str]:
     """ legacy support for old Allowed-Origins var """
-    allowed_origins = []  # type: List[str]
+    allowed_origins: list[str] = []
     key = "Unattended-Upgrade::Allowed-Origins"
     try:
         for s in apt_pkg.config.value_list(key):
-            # if there is a ":" use that as seperator, else use spaces
+            # if there is a ":" use that as separator, else use spaces
             if re.findall(r'(?<!\\):', s):
                 (distro_id, distro_codename) = re.split(r'(?<!\\):', s)
             else:
@@ -986,13 +1176,12 @@ def get_allowed_origins_legacy():
             allowed_origins.append("o=%s,a=%s" % (substitute(distro_id),
                                    substitute(distro_codename)))
     except ValueError:
-        logging.error(_("Unable to parse %s." % key))
+        logging.error(_("Unable to parse %s.") % key)
         raise
     return allowed_origins
 
 
-def get_allowed_origins():
-    # type: () -> List[str]
+def get_allowed_origins() -> list[str]:
     """ return a list of allowed origins from apt.conf
 
     This will take substitutions (like distro_id) into account.
@@ -1003,13 +1192,13 @@ def get_allowed_origins():
         for s in apt_pkg.config.value_list(key):
             allowed_origins.append(substitute(s))
     except ValueError:
-        logging.error(_("Unable to parse %s." % key))
+        logging.error(_("Unable to parse %s.") % key)
         raise
     return allowed_origins
 
 
-def match_whitelist_string(whitelist, origin):
-    # type: (str, Union[apt.package.Origin, apt_pkg.PackageFile]) -> bool
+def match_whitelist_string(whitelist: str,
+                           origin: apt.package.Origin | apt_pkg.PackageFile) -> bool:
     """
     take a whitelist string in the form "origin=Debian,label=Debian-Security"
     and match against the given python-apt origin. A empty whitelist string
@@ -1055,18 +1244,16 @@ def match_whitelist_string(whitelist, origin):
     return res
 
 
-def python_regex_is_posix(expression):
-    # type: (str) -> bool
+def python_regex_is_posix(expression: str) -> bool:
     """ Returns if the Python regex is also an equivalent POSIX regex """
     return re.match("^[-a-zA-Z0-9\\^\\$\\+\\.:]*$", expression) is not None
 
 
-def cache_commit(cache,           # type: apt.Cache
-                 logfile_dpkg,    # type: str
-                 verbose,         # type: bool
-                 iprogress=None,  # type: Optional[apt.progress.base.InstallProgress]
-                 ):
-    # type: (...) -> Tuple[bool, Optional[Exception]]
+def cache_commit(cache: apt.Cache,
+                 logfile_dpkg: str,
+                 verbose: bool,
+                 iprogress: apt.progress.base.InstallProgress | None = None,
+                 ) -> tuple[bool, Exception | None]:
     """Commit the changes from the given cache to the system"""
 
     error = None
@@ -1085,8 +1272,7 @@ def cache_commit(cache,           # type: apt.Cache
     return res, error
 
 
-def upgrade_normal(cache, logfile_dpkg, verbose):
-    # type: (apt.Cache, str, bool) -> bool
+def upgrade_normal(cache: apt.Cache, logfile_dpkg: str, verbose: bool) -> bool:
     res, error = cache_commit(cache, logfile_dpkg, verbose)
     if res:
         logging.info(_("All upgrades installed"))
@@ -1098,26 +1284,80 @@ def upgrade_normal(cache, logfile_dpkg, verbose):
     return res
 
 
-def upgrade_in_minimal_steps(cache,            # type: UnattendedUpgradesCache
-                             pkgs_to_upgrade,  # type: List[str]
-                             logfile_dpkg="",  # type: str
-                             verbose=False,    # type: bool
-                             ):
-    # type: (...) -> bool
-    install_log = LogInstallProgress(logfile_dpkg, verbose)
+def fetch_archives(cache: apt.Cache, debug: bool = False) -> apt_pkg.Acquire:
+    """Download the archives for the marked changes, raises on failure"""
+    if debug:
+        fetcher = apt_pkg.Acquire(apt.progress.text.AcquireProgress())
+    else:
+        fetcher = apt_pkg.Acquire()
+    cache.fetch_archives(fetcher=fetcher)
+    return fetcher
 
-    res = True
+
+def conffile_prompt_blacklist(fetcher: apt_pkg.Acquire,
+                              cache: UnattendedUpgradesCache,
+                              ) -> list[str]:
+    """Regexps for the fetched packages that would cause a conffile prompt"""
+    if not dpkg_conffile_prompt():
+        logging.debug("dpkg is configured not to cause conffile prompts")
+        return []
+    blacklist: list[str] = []
+    for item in fetcher.items:
+        if not is_deb(item.destfile):
+            logging.debug("%s is not a .deb file" % item)
+            continue
+        if not conffile_prompt(item.destfile):
+            continue
+        pkg_name = pkgname_from_deb(item.destfile)
+        # print to stdout to ensure that this message is part of
+        # the cron mail (only if no summary mail is requested)
+        if not apt_pkg.config.find("Unattended-Upgrade::Mail", ""):
+            print(_("Package %s has conffile prompt and needs "
+                    "to be upgraded manually") % pkg_name)
+        logging.warning(_("Package %s has conffile prompt and "
+                          "needs to be upgraded manually"), pkg_name)
+        if not is_pkgname_in_blacklist(pkg_name, cache.blacklist):
+            blacklist.append("%s$" % re.escape(pkg_name))
+    logging.debug("Packages blacklist due to conffile prompts: %s"
+                  % blacklist)
+    return blacklist
+
+
+def upgrade_in_minimal_steps(cache: UnattendedUpgradesCache,
+                             pkgs_to_upgrade: list[str],
+                             logfile_dpkg: str = "",
+                             verbose: bool = False,
+                             dry_run: bool = False,
+                             *,
+                             debug: bool = False,
+                             ) -> tuple[bool, list[str], bool]:
+    """Mark, download, check and install one package set at a time
+
+    This way the first upgrade starts right away and an interrupted run
+    keeps the finished steps. Returns (success, pkgs_upgraded,
+    conffile_prompt).
+    """
+    install_log = LogInstallProgress(logfile_dpkg, verbose)
+    keep_debs = apt_pkg.config.find_b(
+        "Unattended-Upgrade::Keep-Debs-After-Install", False)
+
+    success = True
+    pkgs_upgraded: list[str] = []
+    conffile_prompt_found = False
+    retried_fetchers: list[apt_pkg.Acquire] = []
 
     # to upgrade contains the package names
     to_upgrade = set(pkgs_to_upgrade)
-    for pkgname in upgrade_order(to_upgrade, cache):
-        # upgrade packages and dependencies in increasing expected size of
-        # package sets to upgrade/install together
+    # upgrade packages and dependencies in increasing expected size of
+    # package sets to upgrade/install together
+    order = upgrade_order(to_upgrade, cache)
+    while order:
+        pkgname = order.pop(0)
         if pkgname not in to_upgrade:
             # pkg is upgraded in a previous set
             continue
         if should_stop():
-            return False
+            return (False, pkgs_upgraded, conffile_prompt_found)
         pkg = cache[pkgname]
         try:
             if pkg.is_upgradable \
@@ -1133,7 +1373,7 @@ def upgrade_in_minimal_steps(cache,            # type: UnattendedUpgradesCache
                 _("package %s upgradable but fails to "
                   "be marked for upgrade (%s)"), pkgname, e)
             cache.clear()
-            res = False
+            success = False
             continue
 
         # double check that we are not running into side effects like
@@ -1147,11 +1387,39 @@ def upgrade_in_minimal_steps(cache,            # type: UnattendedUpgradesCache
         if not changes:
             continue
 
+        try:
+            fetcher = fetch_archives(cache, debug)
+        except (apt.cache.FetchFailedException,
+                apt.cache.FetchCancelledException,
+                apt.cache.LockFailedException, SystemError) as e:
+            print(_("Fetching the archives failed: %s") % e)
+            logging.error(_("Fetching the archives failed: %s"), e)
+            cache.clear()
+            success = False
+            continue
+        blacklist = conffile_prompt_blacklist(fetcher, cache)
+        if blacklist:
+            # retry the step with the blacklisted packages pinned down
+            conffile_prompt_found = True
+            cache.blacklist.extend(blacklist)
+            cache.apply_pinning(cache.pinning_from_regex_list(
+                blacklist, NEVER_PIN))  # type: ignore
+            cache.clear()
+            # a later step may still need some of these debs
+            retried_fetchers.append(fetcher)
+            order.insert(0, pkgname)
+            continue
+
+        # a stop request may have arrived during the download
+        if should_stop():
+            cache.clear()
+            return (False, pkgs_upgraded, conffile_prompt_found)
+
         # write progress log information
         if len(pkgs_to_upgrade) > 0:
             all_count = len(pkgs_to_upgrade)
             remaining_count = all_count - len(to_upgrade)
-            percent = remaining_count / float(all_count * 100.0)
+            percent = remaining_count * 100.0 / all_count
         else:
             percent = 100.0
         install_log.status_change(pkg=",".join(changes),
@@ -1168,17 +1436,26 @@ def upgrade_in_minimal_steps(cache,            # type: UnattendedUpgradesCache
             logging.error(_("error message: %s"), error)
             logging.error(_("dpkg returned a error! See %s for details"),
                           logfile_dpkg)
-            return False
+            return (False, pkgs_upgraded, conffile_prompt_found)
+        success = success and res
+        if not keep_debs and not dry_run:
+            clean_downloaded_packages(fetcher)
+        pkgs_upgraded.extend(p for p in changes if p in to_upgrade)
         to_upgrade = to_upgrade - set(changes)
         logging.debug("left to upgrade %s" % to_upgrade)
         if len(to_upgrade) == 0:
-            logging.info(_("All upgrades installed"))
             break
-    return res
+    if not keep_debs and not dry_run:
+        for fetcher in retried_fetchers:
+            clean_downloaded_packages(fetcher)
+    # the candidates that can not be upgraded are left in to_upgrade
+    if pkgs_upgraded and (success or not to_upgrade):
+        logging.info(_("All upgrades installed"))
+    return (success, pkgs_upgraded, conffile_prompt_found)
 
 
-def is_allowed_origin(origin, allowed_origins):
-    # type: (Union[apt.package.Origin, apt_pkg.PackageFile], List[str]) -> bool
+def is_allowed_origin(origin: apt.package.Origin | apt_pkg.PackageFile,
+                      allowed_origins: list[str]) -> bool:
 
     # local origin is allowed by default
     if origin.component == 'now' and origin.archive == 'now' and \
@@ -1190,8 +1467,7 @@ def is_allowed_origin(origin, allowed_origins):
     return False
 
 
-def is_in_allowed_origin(ver, allowed_origins):
-    # type: (apt.package.Version, List[str]) -> bool
+def is_in_allowed_origin(ver: apt.package.Version, allowed_origins: list[str]) -> bool:
     if not ver:
         return False
     for origin in ver.origins:
@@ -1200,8 +1476,8 @@ def is_in_allowed_origin(ver, allowed_origins):
     return False
 
 
-def ver_in_allowed_origin(pkg, allowed_origins):
-    # type: (apt.Package, List[str]) -> apt.package.Version
+def ver_in_allowed_origin(pkg: apt.Package,
+                          allowed_origins: list[str]) -> apt.package.Version:
     for ver in pkg.versions:
         if is_in_allowed_origin(ver, allowed_origins):
             # leave as soon as we have the highest new candidate
@@ -1209,8 +1485,7 @@ def ver_in_allowed_origin(pkg, allowed_origins):
     raise NoAllowedOriginError()
 
 
-def is_pkgname_in_blacklist(pkgname, blacklist):
-    # type: (str, List[str]) -> bool
+def is_pkgname_in_blacklist(pkgname: str, blacklist: list[str]) -> bool:
     for blacklist_regexp in blacklist:
         if re.match(blacklist_regexp, pkgname):
             logging.debug("skipping blacklisted package %s" % pkgname)
@@ -1218,8 +1493,7 @@ def is_pkgname_in_blacklist(pkgname, blacklist):
     return False
 
 
-def is_pkgname_in_whitelist(pkgname, whitelist):
-    # type: (str, List[str]) -> bool
+def is_pkgname_in_whitelist(pkgname: str, whitelist: list[str]) -> bool:
     # a empty whitelist means the user does not want to use this feature
     if not whitelist:
         return True
@@ -1231,8 +1505,10 @@ def is_pkgname_in_whitelist(pkgname, whitelist):
     return False
 
 
-def is_pkg_change_allowed(pkg, blacklist, whitelist, strict_whitelist):
-    # type: (apt.Package, List[str], List[str], bool) -> bool
+def is_pkg_change_allowed(pkg: apt.Package,
+                          blacklist: list[str],
+                          whitelist: list[str],
+                          strict_whitelist: bool) -> bool:
     if is_pkgname_in_blacklist(pkg.name, blacklist):
         logging.debug("pkg %s package has been blacklisted" % pkg.name)
         return False
@@ -1252,17 +1528,19 @@ def is_pkg_change_allowed(pkg, blacklist, whitelist, strict_whitelist):
     return True
 
 
-def transitive_dependencies(pkg,               # type: apt.Package
-                            cache,             # type: apt.Cache
-                            acc=set(),         # type AbstractSet[str]
-                            valid_types=None,  # type: Optional[AbstractSet[str]]
-                            level=None         # type: Optional[int]
-                            ):
-    # type (...) -> AbstractSet[str]
+def transitive_dependencies(pkg: apt.Package,
+                            cache: apt.Cache,
+                            acc: set[str] | None = None,
+                            valid_types: collections.abc.Set[str] | None = None,
+                            level: int | None = None
+                            ) -> set[str]:
     """ All (transitive) dependencies of the package
 
         Note that alternative (|) dependencies are collected, too
     """
+    if acc is None:
+        acc = set()
+
     if not pkg.candidate or level is not None and level < 1:
         return acc
 
@@ -1280,24 +1558,23 @@ def transitive_dependencies(pkg,               # type: apt.Package
     return acc
 
 
-def upgrade_order(to_upgrade, cache):
-    # type: (AbstractSet[str], apt.Cache) -> List[str]
+def upgrade_order(to_upgrade: collections.abc.Set[str], cache: apt.Cache) -> list[str]:
     """  Sort pkg names by the expected number of other packages to be upgraded
          with it. The calculation is not 100% accurate, it is an approximation.
     """
 
-    upgrade_set_sizes = {}
-    # calculate upgrade sets
     follow_deps = {'Depends', 'PreDepends', 'Recommends'}
-    for pkgname in to_upgrade:
-        pkg = cache[pkgname]
-        upgrade_set_sizes[pkgname] = len(transitive_dependencies(
-            pkg, cache, valid_types=follow_deps).intersection(to_upgrade))
-    return sorted(upgrade_set_sizes, key=upgrade_set_sizes.get)  # type: ignore
+
+    def upgrade_set_size(pkgname: str) -> int:
+        return len(transitive_dependencies(
+            cache[pkgname], cache,
+            valid_types=follow_deps).intersection(to_upgrade))
+    # the name make the order reproducible for identical upgrade set sizes
+    return sorted(to_upgrade, key=lambda name: (upgrade_set_size(name), name))
 
 
-def check_changes_for_sanity(cache, desired_pkg=None):
-    # type: (UnattendedUpgradesCache, Optional[apt.Package]) -> bool
+def check_changes_for_sanity(cache: UnattendedUpgradesCache,
+                             desired_pkg: apt.Package | None = None) -> bool:
     sanity_check_result = sanity_problem(cache, desired_pkg)
     if sanity_check_result is None:
         return True
@@ -1308,8 +1585,8 @@ def check_changes_for_sanity(cache, desired_pkg=None):
         return False
 
 
-def sanity_problem(cache, desired_pkg):
-    # type: (UnattendedUpgradesCache, Optional[apt.Package]) -> Optional[str]
+def sanity_problem(cache: UnattendedUpgradesCache,
+                   desired_pkg: apt.Package | None) -> str | None:
     if cache._depcache.broken_count != 0:
         return ("there are broken packages in the cache")
     # If there are no packages to be installed they were kept back
@@ -1349,16 +1626,14 @@ def sanity_problem(cache, desired_pkg):
     return None
 
 
-def is_deb(file):
-    # type: (str) -> bool
+def is_deb(file: str) -> bool:
     if file.endswith(".deb"):
         return True
     else:
         return False
 
 
-def pkgname_from_deb(debfile):
-    # type: (str) -> str
+def pkgname_from_deb(debfile: str) -> str:
     # FIXME: add error checking here
     try:
         control = apt_inst.DebFile(debfile).control.extractdata("control")
@@ -1370,35 +1645,63 @@ def pkgname_from_deb(debfile):
         return debfile.split("_")[0]
 
 
-def get_md5sum_for_file_in_deb(deb_file, conf_file):
-    # type: (str, str) -> str
+def md5sum(data: Union[bytes, IO[bytes]]) -> str:
+    """md5sum of bytes or of a binary file object"""
+    for hash_string in apt_pkg.Hashes(data).hashes:  # type: ignore
+        if hash_string.hashtype == 'MD5Sum':
+            return hash_string.hashvalue
+    raise Exception("no MD5Sum hashtype found in apt_pkg.Hashes")
+
+
+def get_md5sum_for_file_in_deb(deb_file: str, conf_file: str) -> str:
+    """md5sum of conf_file in the deb, or of empty content if it is absent
+
+    data.tar members can be stored as "./etc/foo" (dpkg-deb) or as
+    "etc/foo" (some third-party tools), dpkg accepts both (GH: #426).
+    """
+    content = b""
+    found = False
+    error = ""
     dpkg_cmd = ["dpkg-deb", "--fsys-tarfile", deb_file]
-    tar_cmd = ["tar", "-x", "-O", "-f", "-", "." + conf_file]
-    md5_cmd = ["md5sum"]
-    dpkg_p = Popen(dpkg_cmd, stdout=PIPE)
-    tar_p = Popen(tar_cmd, stdin=dpkg_p.stdout, stdout=PIPE,
-                  universal_newlines=True)
-    md5_p = Popen(md5_cmd, stdin=tar_p.stdout, stdout=PIPE,
-                  universal_newlines=True)
-    pkg_md5sum = md5_p.communicate()[0].split()[0]
-    for __p in [dpkg_p, tar_p, md5_p]:
-        p = cast(Popen, __p)
-        if p.stdout:
-            p.stdout.close()
-        p.wait()
-    return pkg_md5sum
+    with Popen(dpkg_cmd, stdout=PIPE) as dpkg_p:
+        try:
+            with tarfile.open(fileobj=dpkg_p.stdout, mode="r|") as tar:
+                for member in tar:
+                    name = os.path.normpath(os.path.join("/", member.name))
+                    if name != conf_file or not member.isreg():
+                        continue
+                    f = tar.extractfile(member)
+                    if f:
+                        # the last copy wins, as with dpkg
+                        content = f.read()
+                        found = True
+        except tarfile.TarError as e:
+            error = str(e)
+        # read what tarfile leaves, like the padding after the end of the
+        # archive, so that dpkg-deb does not fail on a closed pipe
+        if dpkg_p.stdout:
+            while dpkg_p.stdout.read(65536):
+                pass
+    if not error and dpkg_p.returncode != 0:
+        error = "dpkg-deb exit status %s" % dpkg_p.returncode
+    if error:
+        # unreadable deb: hash empty content, as the tar pipeline did,
+        # which is then treated as a conffile prompt
+        logging.warning("cannot read %s from %s: %s",
+                        conf_file, deb_file, error)
+        content = b""
+    elif not found:
+        logging.warning("%s not found as a regular file in %s",
+                        conf_file, deb_file)
+    return md5sum(content)
 
 
-def get_md5sum_for_file_installed(conf_file, prefix):
-    # type: (str, str) -> str
+def get_md5sum_for_file_installed(conf_file: str, prefix: str) -> str:
     try:
         with open(prefix + conf_file, 'rb') as fb:
-            for hash_string in apt_pkg.Hashes(fb).hashes:  # type: ignore
-                if hash_string.hashtype == 'MD5Sum':
-                    return hash_string.hashvalue
-            raise Exception("no MD5Sum hashtype found in apt_pkg.Hashes")
+            return md5sum(fb)
     except IsADirectoryError:
-        # the package replaces a directory wih a configuration file
+        # the package replaces a directory with a configuration file
         #
         # if the package changed this way it is safe to assume that
         # the transition happens without showing a prompt but if the admin
@@ -1408,14 +1711,14 @@ def get_md5sum_for_file_installed(conf_file, prefix):
                       % conf_file)
         return "dir"
     except FileNotFoundError:
-        # if the local file got deleted by the admin thats ok but it may still
+        # if the local file got deleted by the admin that's ok but it may still
         # trigger a conffile promp (see debian #788049)
-        logging.debug("conffile %s in missing on the system" % conf_file)
+        logging.debug("conffile %s is missing on the system" % conf_file)
         return ""
 
 
-def map_conf_file(conf_file, conffiles):
-    # type: (str, Union[AbstractSet[str], Dict[str, str]]) -> Optional[str]
+def map_conf_file(conf_file: str,
+                  conffiles: collections.abc.Set[str] | dict[str, str]) -> str | None:
     """Find respective conffile in a set of conffiles with some heuristics
     """
     if conf_file in conffiles:
@@ -1432,8 +1735,7 @@ def map_conf_file(conf_file, conffiles):
 
 
 # prefix is *only* needed for the build-in tests
-def conffile_prompt(destFile, prefix=""):
-    # type: (str, str) -> bool
+def conffile_prompt(destFile: str, prefix: str = "") -> bool:
     logging.debug("check_conffile_prompt(%s)" % destFile)
     pkgname = pkgname_from_deb(destFile)
 
@@ -1451,7 +1753,7 @@ def conffile_prompt(destFile, prefix=""):
 
     # get conffile value from pkg, its ok if the new version
     # does not have conffiles anymore
-    pkg_conffiles = set()  # type: AbstractSet[str]
+    pkg_conffiles: collections.abc.Set[str] = set()
     try:
         deb = apt_inst.DebFile(destFile)
         pkg_conffiles = set(deb.control.extractdata(
@@ -1480,7 +1782,7 @@ def conffile_prompt(destFile, prefix=""):
         li = line.split()
         conf_file = li[0]
         md5 = li[1]
-        obs = None  # type: Optional[str]
+        obs: str | None = None
         if len(li) > 2:
             obs = li[2]
         # ignore if conffile is obsolete
@@ -1499,7 +1801,7 @@ def conffile_prompt(destFile, prefix=""):
         dpkg_status_conffiles[conf_file] = md5
 
         # test against the installed file, if the local file got deleted
-        # by the admin thats ok but it may still trigger a conffile prompt
+        # by the admin that's ok but it may still trigger a conffile prompt
         # (see debian #788049)
         current_md5 = get_md5sum_for_file_installed(conf_file, prefix)
         logging.debug("current md5: %s" % current_md5)
@@ -1525,21 +1827,26 @@ def conffile_prompt(destFile, prefix=""):
     # in the previous version in the dpkg status file
     if pkg_conffiles:
         for conf_file in pkg_conffiles:
+            # skip entries with flags, like "remove-on-upgrade /etc/foo"
+            if not conf_file.startswith("/"):
+                continue
             old_conf_file = map_conf_file(conf_file, dpkg_status_conffiles)
             if not old_conf_file:
-                pkg_md5sum = get_md5sum_for_file_in_deb(destFile, conf_file)
                 current_md5 = get_md5sum_for_file_installed(conf_file, prefix)
+                # no file on disk, no prompt: skip reading the deb
+                if current_md5 == "":
+                    continue
+                pkg_md5sum = get_md5sum_for_file_in_deb(destFile, conf_file)
                 logging.debug("no old_conf_file, pkg_md5sum: %s, current_md5: %s" % (
                     pkg_md5sum, current_md5))
-                if current_md5 != "" and pkg_md5sum != current_md5:
+                if pkg_md5sum != current_md5:
                     logging.debug("(old) conffile prompt found for %s (%s)" % (
                         conf_file, pkgname))
                     return True
     return False
 
 
-def dpkg_conffile_prompt():
-    # type: () -> bool
+def dpkg_conffile_prompt() -> bool:
     if "DPkg::Options" not in apt_pkg.config:
         return True
     options = apt_pkg.config.value_list("DPkg::Options")
@@ -1550,8 +1857,8 @@ def dpkg_conffile_prompt():
     return True
 
 
-def rewind_cache(cache, pkgs_to_upgrade):
-    # type: (UnattendedUpgradesCache, List[apt.Package]) -> None
+def rewind_cache(cache: UnattendedUpgradesCache,
+                 pkgs_to_upgrade: list[apt.Package]) -> None:
     """ set the cache back to the state with packages_to_upgrade """
     cache.clear()
     for pkg2 in pkgs_to_upgrade:
@@ -1560,19 +1867,16 @@ def rewind_cache(cache, pkgs_to_upgrade):
         raise AssertionError("rewind_cache created a broken cache")
 
 
-def host():
-    # type: () -> str
+def host() -> str:
     return socket.getfqdn()
 
 
-def wrap_indent(t, subsequent_indent=" "):
-    # type: (str, str) -> str
+def wrap_indent(t: str, subsequent_indent: str = " ") -> str:
     return "\n".join(wrap(t, break_on_hyphens=False,
                           subsequent_indent=subsequent_indent))
 
 
-def setup_apt_listchanges(conf="/etc/apt/listchanges.conf"):
-    # type: (str) -> None
+def setup_apt_listchanges(conf: str = "/etc/apt/listchanges.conf") -> None:
     """ deal with apt-listchanges """
     # apt-listchanges will always send a mail if there is a mail address
     # set in the config regardless of the frontend used, so set it to
@@ -1584,8 +1888,10 @@ def setup_apt_listchanges(conf="/etc/apt/listchanges.conf"):
         os.environ["APT_LISTCHANGES_FRONTEND"] = "none"
 
 
-def _send_mail_using_mailx(from_address, to_address, subject, body):
-    # type: (str, str, str, str) -> int
+def _send_mail_using_mailx(from_address: str,
+                           to_address: str,
+                           subject: str,
+                           body: str) -> int:
     # ensure that the body is a byte stream and that we do not
     # break on encoding errors (the default error mode is "strict")
     encoded_body = body.encode(
@@ -1596,15 +1902,14 @@ def _send_mail_using_mailx(from_address, to_address, subject, body):
     mail = subprocess.Popen(
         [MAIL_BINARY, "-r", from_address, "-s", subject, to_address],
         stdin=subprocess.PIPE, universal_newlines=False)
-    assert mail.stdin  # mypy
-    mail.stdin.write(encoded_body)
-    mail.stdin.close()
-    ret = mail.wait()
-    return ret
+    mail.communicate(encoded_body)
+    return mail.returncode
 
 
-def _send_mail_using_sendmail(from_address, to_address, subject, body):
-    # type: (str, str, str, str) -> int
+def _send_mail_using_sendmail(from_address: str,
+                              to_address: str,
+                              subject: str,
+                              body: str) -> int:
     # format as a proper mail
     msg = Message()
     msg['Subject'] = subject
@@ -1620,23 +1925,40 @@ def _send_mail_using_sendmail(from_address, to_address, subject, body):
     sendmail = subprocess.Popen(
         [SENDMAIL_BINARY, "-oi", "-t"],
         stdin=subprocess.PIPE, universal_newlines=True)
-    assert sendmail.stdin  # mypy
-    sendmail.stdin.write(msg.as_string())
-    sendmail.stdin.close()
-    ret = sendmail.wait()
-    return ret
+    sendmail.communicate(msg.as_string())
+    return sendmail.returncode
 
 
-def send_summary_mail(pkgs,                 # type: List[str]
-                      res,                  # type: bool
-                      result_str,           # type: str
-                      pkgs_kept_back,       # type: Optional[KeptPkgs]
-                      pkgs_removed,         # type: List[str]
-                      pkgs_kept_installed,  # type: List[str]
-                      mem_log,              # type: Optional[StringIO]
-                      dpkg_log_content,     # type: str
-                      ):
-    # type: (...) -> None
+def get_mail_report_option() -> str:
+    """ Return the Unattended-Upgrade::MailReport value
+
+    The admin may well wish to get a mail report regardless of what was done.
+    This is set by Unattended-Upgrade::MailReport values of:
+        "always", "only-on-error", "on-change", "on-new-change" or
+        "on-upgrade"
+    (you can achieve "never" by not setting Unattended-Upgrade::Mail).
+    If this is not set, then set it using any legacy MailOnlyOnError
+    setting (default True)
+    """
+    mail_opt = apt_pkg.config.find("Unattended-Upgrade::MailReport")
+    if (mail_opt == ""):    # None set - map from legacy value
+        if apt_pkg.config.find_b("Unattended-Upgrade::MailOnlyOnError", False):
+            mail_opt = "only-on-error"
+        else:
+            mail_opt = "on-change"
+    return mail_opt
+
+
+def send_summary_mail(pkgs: list[str],
+                      res: bool,
+                      result_str: str,
+                      pkgs_kept_back: KeptPkgs | None,
+                      pkgs_removed: list[str],
+                      pkgs_kept_installed: list[str],
+                      mem_log: StringIO | None,
+                      dpkg_log_content: str,
+                      rootdir: str = "/",
+                      ) -> None:
     """ send mail (if configured in Unattended-Upgrade::Mail) """
     to_email = apt_pkg.config.find("Unattended-Upgrade::Mail", "")
     if not to_email:
@@ -1647,19 +1969,9 @@ def send_summary_mail(pkgs,                 # type: List[str]
                         "You probably want to install the mailx package."))
         return
 
-    # The admin may well wish to get a mail report regardless of what was done.
-    # This is now set by Unattended-Upgrade::MailReport values of:
-    #       "always", "only-on-error" or "on-change"
-    # (you can achieve "never" by not setting Unattended-Upgrade::Mail).
-    # If this is not set, then set it using any legacy MailOnlyOnError
-    # setting (default True)
-    #
-    mail_opt = apt_pkg.config.find("Unattended-Upgrade::MailReport")
-    if (mail_opt == ""):    # None set - map from legacy value
-        if apt_pkg.config.find_b("Unattended-Upgrade::MailOnlyOnError", False):
-            mail_opt = "only-on-error"
-        else:
-            mail_opt = "on-change"
+    mail_opt = get_mail_report_option()
+    # whether the kept back packages are worth a mail depends on mail_opt
+    kept_back = KeptBackMailState(pkgs_kept_back, mail_opt, rootdir)
 
     # if the operation was successful and the user has requested to get
     # mails only on errors, just exit here
@@ -1668,8 +1980,9 @@ def send_summary_mail(pkgs,                 # type: List[str]
 
     # if the run was successful but nothing had to be done skip sending email
     # unless the admin wants it anyway
-    if (((mail_opt != "always") and res and not pkgs and not pkgs_kept_back
-         and not pkgs_removed)):
+    if (((mail_opt != "always") and res and not pkgs
+         and not kept_back.is_news and not pkgs_removed)):
+        kept_back.record_mailed(False)
         return
 
     # Check if reboot-required flag is present
@@ -1690,6 +2003,16 @@ def send_summary_mail(pkgs,                 # type: List[str]
         body += _(
             "Warning: A reboot is required to complete this upgrade, "
             "or a previous one.\n\n")
+        try:
+            with open(REBOOT_REQUIRED_PKGS_FILE) as fp:
+                reboot_required_pkgs = list(dict.fromkeys(
+                    line.strip() for line in fp if line.strip()))
+        except OSError:
+            reboot_required_pkgs = []
+        if reboot_required_pkgs:
+            body += _("The following packages require a reboot:\n")
+            body += " " + wrap_indent(" ".join(reboot_required_pkgs))
+            body += "\n\n"
     if pkgs:
         if res:
             body += _("Packages that were upgraded:\n")
@@ -1734,15 +2057,17 @@ def send_summary_mail(pkgs,                 # type: List[str]
             "either have sendmail or mailx. Maybe they've been removed in "
             "this right moment?")
     logging.debug("mail returned: %s", ret)
+    if res:
+        # failed runs do not know the kept back packages
+        kept_back.record_mailed(ret == 0)
 
 
-def do_install(cache,             # type: UnattendedUpgradesCache
-               pkgs_to_upgrade,   # type: List[str]
-               options,           # type: Options
-               logfile_dpkg,      # type: str
-               ):
-    # type: (...) -> bool
-
+def do_install(cache: UnattendedUpgradesCache,
+               pkgs_to_upgrade: list[str],
+               options: Options,
+               logfile_dpkg: str,
+               ) -> tuple[bool, list[str], bool]:
+    """Returns (success, pkgs_upgraded, conffile_prompt)"""
     setup_apt_listchanges()
 
     logging.info(_("Writing dpkg log to %s"), logfile_dpkg)
@@ -1751,27 +2076,33 @@ def do_install(cache,             # type: UnattendedUpgradesCache
         cache.clear()
 
     pkg_install_success = False
+    pkgs_upgraded: list[str] = []
+    conffile_prompt_found = False
     try:
         if options.minimal_upgrade_steps:
             # try upgrade all "pkgs" in minimal steps
-            pkg_install_success = upgrade_in_minimal_steps(
+            (pkg_install_success,
+             pkgs_upgraded,
+             conffile_prompt_found) = upgrade_in_minimal_steps(
                 cache, pkgs_to_upgrade,
                 logfile_dpkg,
-                options.verbose or options.debug)
+                options.verbose or options.debug,
+                options.dry_run,
+                debug=options.debug)
         else:
             mark_pkgs_to_upgrade(cache, pkgs_to_upgrade)
             pkg_install_success = upgrade_normal(
                 cache, logfile_dpkg, options.verbose or options.debug)
+            pkgs_upgraded = pkgs_to_upgrade
     except Exception as e:
         # print unhandled exceptions here this way, while stderr is redirected
         os.write(2, ("Exception: %s\n" % e).encode('utf-8'))
         pkg_install_success = False
 
-    return pkg_install_success
+    return (pkg_install_success, pkgs_upgraded, conffile_prompt_found)
 
 
-def _setup_alternative_rootdir(rootdir):
-    # type: (str) -> None
+def _setup_alternative_rootdir(rootdir: str) -> None:
     # clear system unattended-upgrade stuff
     apt_pkg.config.clear("Unattended-Upgrade")
     # read rootdir (taken from apt.Cache, but we need to run it
@@ -1788,8 +2119,7 @@ def _setup_alternative_rootdir(rootdir):
     apt.apt_pkg.config.set("Unattended-Upgrade::LogDir", logdir)
 
 
-def _get_logdir():
-    # type: () -> str
+def _get_logdir() -> str:
     logdir = apt_pkg.config.find_dir(
         "Unattended-Upgrade::LogDir",
         # COMPAT only
@@ -1798,8 +2128,7 @@ def _get_logdir():
     return logdir
 
 
-def _setup_logging(options):
-    # type: (Options) -> Optional[StringIO]
+def _setup_logging(options: Options) -> StringIO | None:
 
     # ensure this is run only once
     if len(logging.root.handlers) > 0:
@@ -1862,38 +2191,26 @@ def _setup_logging(options):
     return mem_log
 
 
-def logged_in_users():
-    # type: () -> AbstractSet[str]
+def logged_in_users() -> tuple[collections.abc.Set[str], collections.abc.Set[str]]:
     """Return a list of logged in users"""
     # the "users" command always returns a single line with:
     # "user1, user1, user2"
     users = subprocess.check_output(
         USERS, universal_newlines=True).rstrip('\n')
-    return set(users.split())
+    allusers = set(users.split())
+    sysusers = set()
+    for user in allusers:
+        try:
+            uid = pwd.getpwnam(user).pw_uid
+            if 0 < uid < 1000:
+                sysusers.add(user)
+        except KeyError:
+            pass
+    return allusers, sysusers
 
 
-def reboot_if_requested_and_needed():
-    # type: () -> None
-    """auto-reboot (if required and the config for this is set)"""
-    if not os.path.exists(REBOOT_REQUIRED_FILE):
-        return
-    if not apt_pkg.config.find_b(
-            "Unattended-Upgrade::Automatic-Reboot", False):
-        return
-    # see if we need to check for logged in users
-    if not apt_pkg.config.find_b(
-            "Unattended-Upgrade::Automatic-Reboot-WithUsers", True):
-        users = logged_in_users()
-        if users:
-            msg = gettext.ngettext(
-                "Found %s, but not rebooting because %s is logged in." % (
-                    REBOOT_REQUIRED_FILE, users),
-                "Found %s, but not rebooting because %s are logged in." % (
-                    REBOOT_REQUIRED_FILE, users),
-                len(users))
-            logging.warning(msg)
-            return
-    # reboot at the specified time
+def schedule_shutdown() -> None:
+    """reboot at the specified time"""
     when = apt_pkg.config.find(
         "Unattended-Upgrade::Automatic-Reboot-Time", "now")
     logging.warning("Found %s, rebooting" % REBOOT_REQUIRED_FILE)
@@ -1906,8 +2223,65 @@ def reboot_if_requested_and_needed():
         logging.error("Failed to issue shutdown: %s", e)
 
 
-def write_stamp_file():
-    # type: () -> None
+def reboot_if_requested_and_needed() -> None:
+    """auto-reboot (if required and the config for this is set)"""
+    if not os.path.exists(REBOOT_REQUIRED_FILE):
+        return
+    if not apt_pkg.config.find_b(
+            "Unattended-Upgrade::Automatic-Reboot", False):
+        return
+    # see if we need to check for logged in users
+    reboot_with_users = apt_pkg.config.find_b(
+        "Unattended-Upgrade::Automatic-Reboot-WithUsers", True)
+
+    # If we ignore logged in users for reboots, we can exit early after
+    # scheduling a reboot
+    if reboot_with_users:
+        schedule_shutdown()
+        return
+
+    reboot_with_sysusers = apt_pkg.config.find_b(
+        "Unattended-Upgrade::Automatic-Reboot-WithSystemUsers", True)
+
+    users, sysusers = logged_in_users()
+
+    # Filter out non-blocking users from both sets
+    nonblocking_users = set(apt_pkg.config.find(
+        "Unattended-Upgrade::Automatic-Reboot-IgnoredUsers", "").split(","))
+    users -= nonblocking_users
+    sysusers -= nonblocking_users
+
+    real_users = users - sysusers
+
+    # Reboots with logged in users are disallowed at this point, but check
+    # whether system users block reboot
+    if reboot_with_sysusers:
+        if not real_users:
+            schedule_shutdown()
+        else:
+            msg = gettext.ngettext(
+                "Found %s, but not rebooting because non-system user %s is logged in." % (  # noqa: E501
+                    REBOOT_REQUIRED_FILE, real_users),
+                "Found %s, but not rebooting because non-system user %s are logged in." % (  # noqa: E501
+                    REBOOT_REQUIRED_FILE, real_users),
+                len(real_users))
+            logging.warning(msg)
+        return
+
+    if not users:
+        schedule_shutdown()
+        return
+
+    msg = gettext.ngettext(
+        "Found %s, but not rebooting because %s is logged in." % (
+            REBOOT_REQUIRED_FILE, users),
+        "Found %s, but not rebooting because %s are logged in." % (
+            REBOOT_REQUIRED_FILE, users),
+        len(users))
+    logging.warning(msg)
+
+
+def write_stamp_file() -> None:
     statedir = os.path.join(apt_pkg.config.find_dir("Dir::State"), "periodic")
     if not os.path.exists(statedir):
         os.makedirs(statedir)
@@ -1915,11 +2289,10 @@ def write_stamp_file():
         pass
 
 
-def try_to_upgrade(pkg,               # type: apt.Package
-                   pkgs_to_upgrade,   # type: List[apt.Package]
-                   cache,             # type: UnattendedUpgradesCache
-                   ):
-    # type: (...) -> None
+def try_to_upgrade(pkg: apt.Package,
+                   pkgs_to_upgrade: list[apt.Package],
+                   cache: UnattendedUpgradesCache,
+                   ) -> None:
     try:
         try:
             # try to adjust pkg itself first, if that throws an exception it
@@ -1945,37 +2318,56 @@ def try_to_upgrade(pkg,               # type: apt.Package
         rewind_cache(cache, pkgs_to_upgrade)
 
 
-def candidate_version_changed(pkg,               # type: apt.Package
-                              ):
+def candidate_version_changed(pkg: apt.Package):
     return (pkg.is_installed and pkg.candidate and pkg.installed
             and pkg.candidate.version != pkg.installed.version
             and apt_pkg.config.find_b(
                 'Unattended-Upgrade::Allow-downgrade', False))
 
 
-def calculate_upgradable_pkgs(cache,            # type: UnattendedUpgradesCache
-                              options,          # type: Options
-                              ):
-    # type: (...) -> List[apt.Package]
-    pkgs_to_upgrade = []  # type: List[apt.Package]
-
-    # now do the actual upgrade
+def find_upgrade_candidates(cache: UnattendedUpgradesCache,
+                            debug: bool = False,
+                            ) -> list[apt.Package]:
+    """Packages with a newer version in an allowed origin, not yet checked
+       if they can be upgraded (see calculate_upgradable_pkgs())
+    """
+    candidates: list[apt.Package] = []
     for pkg in cache:
-        if options.debug and pkg.is_upgradable \
+        # check the signal directly rather than should_stop() which spawns
+        # on_ac_power per call, too expensive in this per-package loop
+        if SIGNAL_STOP_REQUEST:
+            logging.warning(_("SIGNAL received, stopping package check"))
+            break
+        if debug and pkg.is_upgradable \
            or candidate_version_changed(pkg):
             logging.debug("Checking: %s (%s)" % (
                 getattr(pkg, "candidate", pkg.name),
                 getattr(pkg.candidate, "origins", [])))
 
-        if (pkg.is_upgradable or candidate_version_changed(pkg)
-           and is_pkgname_in_whitelist(pkg.name, cache.whitelist)):
+        if ((pkg.is_upgradable or candidate_version_changed(pkg))
+                and is_pkgname_in_whitelist(pkg.name, cache.whitelist)):
             try:
                 ver_in_allowed_origin(pkg, cache.allowed_origins)
             except NoAllowedOriginError:
                 continue
-            try_to_upgrade(pkg,
-                           pkgs_to_upgrade,
-                           cache)
+            candidates.append(pkg)
+    return candidates
+
+
+def calculate_upgradable_pkgs(cache: UnattendedUpgradesCache,
+                              options: Options,
+                              ) -> list[apt.Package]:
+    pkgs_to_upgrade: list[apt.Package] = []
+
+    # now do the actual upgrade
+    for pkg in find_upgrade_candidates(cache, options.debug):
+        # trying the candidates is the slow part, so check here as well
+        if SIGNAL_STOP_REQUEST:
+            logging.warning(_("SIGNAL received, stopping package check"))
+            break
+        try_to_upgrade(pkg,
+                       pkgs_to_upgrade,
+                       cache)
 
     if cache.get_changes():
         cache.clear()
@@ -1983,10 +2375,22 @@ def calculate_upgradable_pkgs(cache,            # type: UnattendedUpgradesCache
     return pkgs_to_upgrade
 
 
-def get_dpkg_log_content(logfile_dpkg, install_start_time):
-    # type: (str, datetime.datetime) -> str
+def get_dpkg_progress_prefixes() -> tuple[str, ...]:
+    """Return the text dpkg starts its "Reading database" progress lines with
+
+    dpkg translates it, and since dpkg 1.23 even its English catalog does
+    (with an ellipsis character instead of "..."), so also look it up in
+    dpkg's catalog for the locale dpkg runs with.
+    """
+    text = "(Reading database ... "
+    return (text, gettext.dgettext("dpkg", text))
+
+
+def get_dpkg_log_content(logfile_dpkg: str,
+                         install_start_time: datetime.datetime) -> str:
     logging.debug("Extracting content from %s since %s" % (
         logfile_dpkg, install_start_time))
+    progress_prefixes = get_dpkg_progress_prefixes()
     content = []
     found_start = False
     try:
@@ -2003,9 +2407,8 @@ def get_dpkg_log_content(logfile_dpkg, install_start_time):
                 if found_start:
                     # skip progress indicator until #860931 is fixed in apt
                     # and dpkg
-                    if re.match(
-                            "^\\(Reading database \\.\\.\\. ()|([0-9]+%)$",
-                            line):
+                    if (line.startswith(progress_prefixes)
+                            or re.match("[0-9]+%$", line)):
                         continue
                     content.append(line)
         return "".join(content)
@@ -2013,17 +2416,15 @@ def get_dpkg_log_content(logfile_dpkg, install_start_time):
         return ""
 
 
-def get_auto_removable(cache):
-    # type: (apt.Cache) -> AbstractSet[str]
+def get_auto_removable(cache: apt.Cache) -> collections.abc.Set[str]:
     return {pkg.name for pkg in cache
             if pkg.is_auto_removable}
 
 
-def is_autoremove_valid(cache,           # type: UnattendedUpgradesCache
-                        pkgname,         # type: str
-                        auto_removable,  # type: AbstractSet[str]
-                        ):
-    # type: (...) -> bool
+def is_autoremove_valid(cache: UnattendedUpgradesCache,
+                        pkgname: str,
+                        auto_removable: collections.abc.Set[str],
+                        ) -> bool:
     changes = cache.get_changes()
     if not changes:
         # package is already removed
@@ -2069,20 +2470,40 @@ def is_autoremove_valid(cache,           # type: UnattendedUpgradesCache
     return True
 
 
-def do_auto_remove(cache,             # type: UnattendedUpgradesCache
-                   auto_removable,    # type: AbstractSet[str]
-                   logfile_dpkg,      # type: str
-                   minimal_steps,     # type: bool
-                   verbose=False,     # type: bool
-                   dry_run=False      # type: bool
-                   ):
-    # type: (...) -> Tuple[bool, List[str], List[str]]
+def _commit_auto_removals(cache: UnattendedUpgradesCache,
+                          logfile_dpkg: str,
+                          verbose: bool,
+                          dry_run: bool
+                          ) -> tuple[bool, Exception | None, list[str]]:
+    """Commit the pending removals marked in the cache.
+
+    Returns a (success, error, pkgs_removed) tuple where pkgs_removed
+    holds the names of the packages that were actually removed (empty on
+    a dry-run or a failed commit).
+    """
+    if dry_run:
+        cache.clear()
+        return (True, None, [])
+    pkgnames = [pkg.name for pkg in cache.get_changes()]
+    res, error = cache_commit(cache, logfile_dpkg, verbose)
+    return (res, error, pkgnames if res else [])
+
+
+def do_auto_remove(cache: UnattendedUpgradesCache,
+                   auto_removable: collections.abc.Set[str],
+                   logfile_dpkg: str,
+                   minimal_steps: bool,
+                   verbose: bool = False,
+                   dry_run: bool = False
+                   ) -> tuple[bool, list[str], list[str]]:
     res = True
+    error: Exception | None = None
     if not auto_removable:
         return (res, [], [])
 
-    pkgs_removed = []         # type: List[str]
-    pkgs_kept_installed = []  # type: List[str]
+    pkgs_removed: list[str] = []
+    pkgs_kept_installed: list[str] = []
+    purge = apt_pkg.config.find_b("APT::Get::Purge", False)
     if minimal_steps:
         for pkgname in auto_removable:
             if should_stop():
@@ -2091,7 +2512,7 @@ def do_auto_remove(cache,             # type: UnattendedUpgradesCache
             logging.debug("marking %s for removal" % pkgname)
             if pkgname in pkgs_removed:
                 continue
-            cache[pkgname].mark_delete()
+            cache[pkgname].mark_delete(purge=purge)
             if not is_autoremove_valid(cache, pkgname, auto_removable):
                 # this situation can occur when removing newly unused packages
                 # would also remove old unused packages which are not set
@@ -2099,31 +2520,29 @@ def do_auto_remove(cache,             # type: UnattendedUpgradesCache
                 pkgs_kept_installed.append(pkgname)
                 cache.clear()
                 continue
-            if not dry_run:
-                changes = cache.get_changes()
-                pkgnames = {pkg.name for pkg in changes}
-                res, error = cache_commit(cache, logfile_dpkg, verbose)
-                if not res:
-                    break
-                pkgs_removed.extend(pkgnames)
-            else:
-                cache.clear()
+            res, error, removed = _commit_auto_removals(
+                cache, logfile_dpkg, verbose, dry_run)
+            if not res:
+                break
+            pkgs_removed.extend(removed)
     else:
         for pkgname in auto_removable:
-            cache[pkgname].mark_delete()
+            cache[pkgname].mark_delete(purge=purge)
         if is_autoremove_valid(cache, "", auto_removable):
             # do it in one step
-            if not dry_run:
-                res, error = cache_commit(cache, logfile_dpkg, verbose)
-            else:
-                cache.clear()
+            res, error, removed = _commit_auto_removals(
+                cache, logfile_dpkg, verbose, dry_run)
+            pkgs_removed.extend(removed)
         else:
+            # removing the auto-removable packages would also remove
+            # packages that are not set for removal, so keep them installed
+            pkgs_kept_installed = list(auto_removable)
             cache.clear()
 
     if res:
         logging.info(_("Packages that were successfully auto-removed: %s"),
                      " ".join(sorted(pkgs_removed)))
-        logging.info(_("Packages that are kept back: %s"),
+        logging.info(_("Packages that were kept from being auto-removed: %s"),
                      " ".join(sorted(pkgs_kept_installed)))
     if not res:
         cache.clear()
@@ -2134,8 +2553,7 @@ def do_auto_remove(cache,             # type: UnattendedUpgradesCache
     return (res, pkgs_removed, pkgs_kept_installed)
 
 
-def clean_downloaded_packages(fetcher):
-    # type: (apt_pkg.Acquire) -> None
+def clean_downloaded_packages(fetcher: apt_pkg.Acquire) -> None:
     archivedir = os.path.dirname(
         apt_pkg.config.find_dir("Dir::Cache::archives"))
     for item in fetcher.items:
@@ -2146,8 +2564,7 @@ def clean_downloaded_packages(fetcher):
                 pass
 
 
-def is_update_day():
-    # type: () -> bool
+def is_update_day() -> bool:
     # check if patch days are configured
     patch_days = apt_pkg.config.value_list("Unattended-Upgrade::Update-Days")
     if not patch_days:
@@ -2171,8 +2588,57 @@ def is_update_day():
     return False
 
 
-def update_kept_pkgs_file(kept_pkgs, kept_file):
-    # type: (DefaultDict[str, List[str]], str) -> None
+class KeptBackMailState:
+    """
+    Which kept back packages the admin was already told about by mail,
+    see the "on-new-change" and "on-upgrade" values of
+    Unattended-Upgrade::MailReport
+    """
+    def __init__(self, kept_pkgs: KeptPkgs | None, mode: str,
+                 rootdir: str) -> None:
+        self.mode = mode
+        self.path = os.path.join(rootdir, KEPT_PACKAGES_MAILED_FILE)
+        self.versions = kept_pkgs.versions_set() if kept_pkgs else set()
+        self.mailed: set[str] = set()
+        if self.mode == "on-new-change":
+            self.mailed = self._read_mailed()
+
+    def _read_mailed(self) -> set[str]:
+        try:
+            with open(self.path) as f:
+                return set(f.read().split())
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logging.error(_("Could not read %s: %s"), self.path, e)
+        return set()
+
+    @property
+    def is_news(self) -> bool:
+        """ True if the kept back packages alone are worth a mail """
+        if not self.versions or self.mode == "on-upgrade":
+            return False
+        if self.mode == "on-new-change":
+            return not self.versions <= self.mailed
+        return True
+
+    def record_mailed(self, mail_sent: bool) -> None:
+        """ Remember the kept back packages once the admin knows them """
+        if self.mode != "on-new-change" or (self.is_news and not mail_sent):
+            return
+        try:
+            if self.versions:
+                with open(self.path, "w") as f:
+                    f.write("\n".join(sorted(self.versions)) + "\n")
+            elif os.path.exists(self.path):
+                os.remove(self.path)
+        except OSError as e:
+            logging.error(_("Could not save the list of kept back packages "
+                            "already mailed to %s: %s"), self.path, e)
+
+
+def update_kept_pkgs_file(kept_pkgs: defaultdict[str, list[str]],
+                          kept_file: str) -> None:
     if kept_pkgs:
         pkgs_all_origins = set()
         for origin_pkgs in kept_pkgs.values():
@@ -2182,7 +2648,7 @@ def update_kept_pkgs_file(kept_pkgs, kept_file):
                 kf.write(" ".join(sorted(pkgs_all_origins)))
         except FileNotFoundError:
             logging.error(_("Could not open %s for saving list of packages "
-                            "kept back." % kept_file))
+                            "kept back.") % kept_file)
     else:
         if os.path.exists(kept_file):
             os.remove(kept_file)
@@ -2204,8 +2670,7 @@ def try_nice(increment):
         os.nice(old_priority - os.nice(0))
 
 
-def main(options, rootdir="/"):
-    # type: (Options, str) -> int
+def main(options: Options, rootdir: str = "/") -> int:
     # useful for testing
     if not rootdir == "/":
         _setup_alternative_rootdir(rootdir)
@@ -2234,8 +2699,9 @@ def main(options, rootdir="/"):
                   install_start_time)
         logging.debug("upgrade result: %s %s" % (res.success, res.result_str))
 
-        if res.success and res.result_str:
-            # complete, successful run
+        if res.update_stamp and not options.dry_run:
+            # the run got far enough to know the kept back packages, even
+            # if it failed, e.g. because of a conffile prompt
             update_kept_pkgs_file(res.pkgs_kept_back,
                                   os.path.join(rootdir, KEPT_PACKAGES_FILE))
 
@@ -2246,7 +2712,7 @@ def main(options, rootdir="/"):
             send_summary_mail(res.pkgs, res.success, res.result_str,
                               res.pkgs_kept_back, res.pkgs_removed,
                               res.pkgs_kept_installed, mem_log,
-                              log_content)
+                              log_content, rootdir)
             # report results to any plugin
             plugin_manager.postrun(res, mem_log, log_content)
 
@@ -2269,18 +2735,20 @@ def main(options, rootdir="/"):
                                            install_start_time)
         if not options.dry_run:
             send_summary_mail(["<unknown>"], False, _("An error occurred"),
-                              None, [], [], mem_log, log_content)
+                              None, [], [], mem_log, log_content, rootdir)
         # Re-raise exceptions for apport
         raise
 
 
-def mark_pkgs_to_upgrade(cache, pkgs_to_upgrade):
-    # type (apt.Cache, List[str]) -> None
+def mark_pkgs_to_upgrade(cache: UnattendedUpgradesCache,
+                         pkgs_to_upgrade: list[str]) -> None:
     for pkg_name in pkgs_to_upgrade:
         pkg = cache[pkg_name]
+        installed = pkg.installed
+        candidate = pkg.candidate
         if pkg.is_upgradable \
-           or (pkg.is_installed
-               and pkg.candidate.version != pkg.installed.version) \
+           or (installed and candidate
+               and candidate.version != installed.version) \
             and apt_pkg.config.find_b("Unattended-Upgrade::Allow-downgrade",
                                       False):
             cache.mark_upgrade_adjusted(pkg,
@@ -2289,13 +2757,12 @@ def mark_pkgs_to_upgrade(cache, pkgs_to_upgrade):
             cache.mark_install_adjusted(pkg, from_user=False)
 
 
-def run(options,             # type: Options
-        rootdir,             # type: str
-        mem_log,             # type: Optional[StringIO]
-        logfile_dpkg,        # type: str
-        install_start_time,  # type: datetime.datetime
-        ):
-    # type: (...) -> UnattendedUpgradesResult
+def run(options: Options,
+        rootdir: str,
+        mem_log: StringIO | None,
+        logfile_dpkg: str,
+        install_start_time: datetime.datetime,
+        ) -> UnattendedUpgradesResult:
 
     # check if today is a patch day
     if not is_update_day():
@@ -2334,7 +2801,9 @@ def run(options,             # type: Options
                                  - datetime.timedelta(days=1)))
                 return UnattendedUpgradesResult(True)
 
-            logging.debug("Running on the development release")
+            if (isinstance(devel, distro_info.DistroRelease)
+                    and devel.series == DISTRO_CODENAME):
+                logging.debug("Running on the development release")
     elif "(development branch)" in DISTRO_DESC and not\
             apt_pkg.config.find_b("Unattended-Upgrade::DevRelease", True):
         syslog.syslog(_("Not running on the development release."))
@@ -2342,6 +2811,22 @@ def run(options,             # type: Options
         return UnattendedUpgradesResult(True)
 
     logging.info(_("Starting unattended upgrades script"))
+
+    # check if its configured for install on shutdown, if so, the
+    # environment UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN will
+    # be set by the unatteded-upgrades-shutdown script
+    install_on_shutdown = (
+        "UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN" not in os.environ
+        and apt_pkg.config.find_b(
+            "Unattended-Upgrade::InstallOnShutdown", False))
+
+    # check if the journal is dirty and if so, take emergency action
+    # the alternative is to leave the system potentially insecure until
+    # the user comes in and fixes
+    if is_dpkg_journal_dirty() and \
+       apt_pkg.config.find_b("Unattended-Upgrade::AutoFixInterruptedDpkg",
+                             True):
+        fix_interrupted_dpkg(options, install_on_shutdown)
 
     # check and get lock
     try:
@@ -2352,27 +2837,6 @@ def run(options,             # type: Options
         print(_("Cache lock can not be acquired, exiting"))
         return UnattendedUpgradesResult(
             False, _("Lock could not be acquired"))
-
-    # check if the journal is dirty and if so, take emergceny action
-    # the alternative is to leave the system potentially unsecure until
-    # the user comes in and fixes
-    if is_dpkg_journal_dirty() and \
-       apt_pkg.config.find_b("Unattended-Upgrade::AutoFixInterruptedDpkg",
-                             True):
-        logging.warning(
-            _("Unclean dpkg state detected, trying to correct"))
-        print(_("Unclean dpkg state detected, trying to correct"))
-        env = copy.copy(os.environ)
-        env["DPKG_FRONTEND_LOCKED"] = "1"
-        try:
-            with Unlocked():
-                output = subprocess.check_output(
-                    ["dpkg", "--force-confold", "--configure", "-a"],
-                    env=env,
-                    universal_newlines=True)
-        except subprocess.CalledProcessError as e:
-            output = e.output
-        logging.warning(_("dpkg --configure -a output:\n%s"), output)
 
     # get a cache
     try:
@@ -2391,110 +2855,64 @@ def run(options,             # type: Options
         return UnattendedUpgradesResult(
             False, _("Cache has broken packages, exiting"))
 
+    # in minimal steps mode each step is checked, downloaded and installed
+    # in do_install() so that the first upgrade starts right away, unless
+    # this run only downloads for --download-only or the install on shutdown
+    greedy = (options.minimal_upgrade_steps
+              and not options.download_only
+              and not install_on_shutdown)
+
     with try_nice(20):
         auto_removable = get_auto_removable(cache)
 
         # find out about the packages that are upgradable (in an
         # allowed_origin)
-        pkgs_to_upgrade = calculate_upgradable_pkgs(cache, options)
+        if greedy:
+            pkgs_to_upgrade = [
+                pkg for pkg in find_upgrade_candidates(cache, options.debug)
+                if is_pkg_change_allowed(pkg, cache.blacklist,
+                                         cache.whitelist,
+                                         cache.strict_whitelist)]
+        else:
+            pkgs_to_upgrade = calculate_upgradable_pkgs(cache, options)
         pkgs_to_upgrade.sort(key=lambda p: p.name)
         pkgs = [pkg.name for pkg in pkgs_to_upgrade]
         logging.debug("pkgs that look like they should be upgraded: %s"
                       % "\n".join(pkgs))
 
-    # download what looks good
-    mark_pkgs_to_upgrade(cache, pkgs)
-
-    if options.debug:
-        fetcher = apt_pkg.Acquire(apt.progress.text.AcquireProgress())
-    else:
-        fetcher = apt_pkg.Acquire()
-    list = apt_pkg.SourceList()
-    list.read_main_list()
-    recs = cache._records
-    pm = apt_pkg.PackageManager(cache._depcache)
-    # don't start downloading during shutdown
-    # TODO: download files one by one and check for stop request after each of
-    # them
-    if should_stop():
-        return UnattendedUpgradesResult(False, _("Upgrade was interrupted"))
-    try:
-        pm.get_archives(fetcher, list, recs)
-    except SystemError as e:
-        logging.error(_("GetArchives() failed: %s"), e)
-    try:
-        res = fetcher.run()
-        logging.debug("fetch.run() result: %s", res)
-    except SystemError as e:
-        logging.error("fetch.run() result: %s", e)
-
-    if options.download_only:
-        return UnattendedUpgradesResult(True)
-
-    if cache.get_changes():
-        cache.clear()
-
     pkg_conffile_prompt = False
-    if dpkg_conffile_prompt():
-        # now check the downloaded debs for conffile conflicts and build
-        # a blacklist
-        conffile_blacklist = []  # type: List[str]
-        for item in fetcher.items:
-            logging.debug("%s" % item)
-            if item.status == item.STAT_ERROR:
-                print(_("An error occurred: %s") % item.error_text)
-                logging.error(_("An error occurred: %s"), item.error_text)
-            if not item.complete:
-                print(_("The URI %s failed to download, aborting") %
-                      item.desc_uri)
-                logging.error(_("The URI %s failed to download, aborting"),
-                              item.desc_uri)
-                return UnattendedUpgradesResult(
-                    False, (_("The URI %s failed to download, aborting") %
-                            item.desc_uri))
-            if not os.path.exists(item.destfile):
-                print(_("Download finished, but file %s not there?!?") %
-                      item.destfile)
-                logging.error("Download finished, but file %s not "
-                              "there?!?", item.destfile)
-                return UnattendedUpgradesResult(
-                    False, (_("Download finished, but file %s not there?!?") %
-                            item.destfile))
-            if not item.is_trusted and not apt_pkg.config.find_b(
-                    "APT::Get::AllowUnauthenticated", False):
-                logging.debug("%s is blacklisted because it is not trusted")
-                pkg_name = pkgname_from_deb(item.destfile)
-                if not is_pkgname_in_blacklist(pkg_name, cache.blacklist):
-                    conffile_blacklist.append("%s$" % re.escape(pkg_name))
-            if not is_deb(item.destfile):
-                logging.debug("%s is not a .deb file" % item)
-                continue
-            if conffile_prompt(item.destfile):
-                # skip package (means to re-run the whole marking again
-                # and making sure that the package will not be pulled in by
-                # some other package again!)
-                #
-                # print to stdout to ensure that this message is part of
-                # the cron mail (only if no summary mail is requested)
-                email = apt_pkg.config.find("Unattended-Upgrade::Mail", "")
-                if not email:
-                    print(_("Package %s has conffile prompt and needs "
-                            "to be upgraded manually") %
-                          pkgname_from_deb(item.destfile))
-                # log to the logfile
-                logging.warning(_("Package %s has conffile prompt and "
-                                  "needs to be upgraded manually"),
-                                pkgname_from_deb(item.destfile))
-                pkg_name = pkgname_from_deb(item.destfile)
-                if not is_pkgname_in_blacklist(pkg_name, cache.blacklist):
-                    conffile_blacklist.append("%s$" % re.escape(pkg_name))
-                pkg_conffile_prompt = True
+    fetcher: apt_pkg.Acquire | None = None
+    if not greedy:
+        # download what looks good
+        mark_pkgs_to_upgrade(cache, pkgs)
+
+        # don't start downloading during shutdown
+        # TODO: download files one by one and check for stop request after
+        # each of them
+        if should_stop():
+            return UnattendedUpgradesResult(
+                False, _("Upgrade was interrupted"))
+        try:
+            fetcher = fetch_archives(cache, options.debug)
+        except (apt.cache.FetchFailedException,
+                apt.cache.FetchCancelledException,
+                apt.cache.LockFailedException, SystemError) as e:
+            print(_("Fetching the archives failed: %s") % e)
+            logging.error(_("Fetching the archives failed: %s"), e)
+            return UnattendedUpgradesResult(
+                False, _("Fetching the archives failed: %s") % e)
+
+        if options.download_only:
+            return UnattendedUpgradesResult(True)
+
+        if cache.get_changes():
+            cache.clear()
+
+        conffile_blacklist = conffile_prompt_blacklist(fetcher, cache)
+        pkg_conffile_prompt = len(conffile_blacklist) > 0
 
         # redo the selection about the packages to upgrade based on the new
         # blacklist
-        logging.debug("Packages blacklist due to conffile prompts: %s"
-                      % conffile_blacklist)
-        # find out about the packages that are upgradable (in a allowed_origin)
         if len(conffile_blacklist) > 0:
             for regex in conffile_blacklist:
                 cache.blacklist.append(regex)
@@ -2519,13 +2937,10 @@ def run(options,             # type: Options
             if cache.get_changes():
                 cache.clear()
 
-    else:
-        logging.debug("dpkg is configured not to cause conffile prompts")
-
     # auto-removals
-    kernel_pkgs_remove_success = True  # type: bool
-    kernel_pkgs_removed = []           # type: List[str]
-    kernel_pkgs_kept_installed = []    # type: List[str]
+    kernel_pkgs_remove_success: bool = True
+    kernel_pkgs_removed: list[str] = []
+    kernel_pkgs_kept_installed: list[str] = []
     if (auto_removable and apt_pkg.config.find_b(
             "Unattended-Upgrade::Remove-Unused-Kernel-Packages", True)):
         # remove unused kernels before installing new ones because the newly
@@ -2557,15 +2972,12 @@ def run(options,             # type: Options
     else:
         pending_autoremovals = set()
 
-    # exit if there is nothing to do and nothing to report
-    if (len(pending_autoremovals) == 0
-            and len(pkgs_to_upgrade) == 0):
+    def nothing_to_do_result() -> UnattendedUpgradesResult:
         logging.info(_("No packages found that can be upgraded unattended "
                        "and no pending auto-removals"))
-
         pkgs_kept_back = cache.find_kept_packages(options.dry_run)
         return UnattendedUpgradesResult(
-            kernel_pkgs_remove_success,
+            kernel_pkgs_remove_success and not pkg_conffile_prompt,
             _("No packages found that can be upgraded unattended and no "
               "pending auto-removals"),
             pkgs_removed=kernel_pkgs_removed,
@@ -2573,12 +2985,12 @@ def run(options,             # type: Options
             pkgs_kept_installed=kernel_pkgs_kept_installed,
             update_stamp=True)
 
-    # check if its configured for install on shutdown, if so, the
-    # environment UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN will
-    # be set by the unatteded-upgrades-shutdown script
-    if ("UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN" not in os.environ
-        and apt_pkg.config.find_b(
-            "Unattended-Upgrade::InstallOnShutdown", False)):
+    # exit if there is nothing to do and nothing to report
+    if (len(pending_autoremovals) == 0
+            and len(pkgs_to_upgrade) == 0):
+        return nothing_to_do_result()
+
+    if install_on_shutdown:
         logger = logging.getLogger()
         logger.debug("Configured to install on shutdown, so exiting now")
         return UnattendedUpgradesResult(True)
@@ -2587,20 +2999,52 @@ def run(options,             # type: Options
     if options.dry_run:
         logging.info("Option --dry-run given, *not* performing real actions")
         apt_pkg.config.set("Debug::pkgDPkgPM", "1")
+        # apt still runs the dpkg hooks with Debug::pkgDPkgPM
+        for hook in ("DPkg::Pre-Invoke", "DPkg::Pre-Install-Pkgs",
+                     "DPkg::Post-Invoke"):
+            apt_pkg.config.clear(hook)
 
     # do the install based on the new list of pkgs
     pkgs = [pkg.name for pkg in pkgs_to_upgrade]
-    logging.info(_("Packages that will be upgraded: %s"), " ".join(pkgs))
+    if greedy:
+        # the candidates are only checked step by step in do_install()
+        logging.info(_("Packages that may be upgraded: %s"), " ".join(pkgs))
+    else:
+        logging.info(_("Packages that will be upgraded: %s"), " ".join(pkgs))
 
     # only perform install step if we actually have packages to install
     pkg_install_success = True
     if len(pkgs_to_upgrade) > 0:
         # do install
-        pkg_install_success = do_install(cache,
-                                         pkgs,
-                                         options,
-                                         logfile_dpkg)
-    # Was the overall run succesful: only if everything installed
+        (pkg_install_success,
+         pkgs_upgraded,
+         install_conffile_prompt) = do_install(cache,
+                                               pkgs,
+                                               options,
+                                               logfile_dpkg)
+        if not pkg_install_success and should_stop():
+            # the install was cut short by a signal, low battery or a
+            # metered connection: the packages not reached yet are not
+            # kept back, so leave the kept-back list and the stamp alone
+            if greedy and pkgs_upgraded:
+                logging.info(_("Packages that were upgraded: %s"),
+                             " ".join(sorted(pkgs_upgraded)))
+            return UnattendedUpgradesResult(
+                False, _("Upgrade was interrupted"),
+                pkgs=sorted(pkgs_upgraded),
+                pkgs_removed=kernel_pkgs_removed,
+                pkgs_kept_installed=kernel_pkgs_kept_installed)
+        pkg_conffile_prompt = pkg_conffile_prompt or install_conffile_prompt
+        if greedy:
+            pkgs = sorted(pkgs_upgraded)
+            if (not pkgs and pkg_install_success
+                    and len(pending_autoremovals) == 0):
+                # none of the candidates could be upgraded, report it
+                # like the non-greedy mode does
+                return nothing_to_do_result()
+            logging.info(_("Packages that were upgraded: %s"),
+                         " ".join(pkgs))
+    # Was the overall run successful: only if everything installed
     # fine and nothing was held back because of a conffile prompt.
     logging.debug("kernel_pkgs_remove_success: %s" % kernel_pkgs_remove_success)
     logging.debug("pkg_install_success: %s", pkg_install_success)
@@ -2621,8 +3065,8 @@ def run(options,             # type: Options
 
     # the user wants *all* auto-removals to be removed
     # (unless u-u got signalled to stop gracefully quickly)
-    pkgs_removed = []         # type: List[str]
-    pkgs_kept_installed = []  # type: List[str]
+    pkgs_removed: list[str] = []
+    pkgs_kept_installed: list[str] = []
     if ((apt_pkg.config.find_b(
             "Unattended-Upgrade::Remove-Unused-Dependencies", False)
          and not SIGNAL_STOP_REQUEST)):
@@ -2657,7 +3101,8 @@ def run(options,             # type: Options
 
     # clean after success install (if needed)
     keep_key = "Unattended-Upgrade::Keep-Debs-After-Install"
-    if (not apt_pkg.config.find_b(keep_key, False)
+    if (fetcher is not None
+            and not apt_pkg.config.find_b(keep_key, False)
             and not options.dry_run
             and pkg_install_success):
         clean_downloaded_packages(fetcher)
@@ -2693,7 +3138,7 @@ if __name__ == "__main__":
     # this ensures the commandline is logged in /var/log/apt/history.log
     apt_pkg.config.set("Commandline::AsString", " ".join(sys.argv))
 
-    # COMPAT with the mispelling
+    # COMPAT with the misspelling
     minimal_steps_default = (
         apt_pkg.config.find_b("Unattended-Upgrades::MinimalSteps", True)
         and apt_pkg.config.find_b("Unattended-Upgrade::MinimalSteps", True))
@@ -2744,6 +3189,7 @@ if __name__ == "__main__":
 
     # setup signal handler for graceful stopping
     signal.signal(signal.SIGTERM, signal_handler)
+    signal.signal(signal.SIGINT, signal_handler)
 
     # write pid to let other processes find this one
     pidf = os.path.join(apt_pkg.config.find_dir("Dir"),
