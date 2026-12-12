@@ -113,11 +113,10 @@ def signal_stop_unattended_upgrade():
 def exit_log_result(success):
     if success:
         log_msg(_("All upgrades installed"), logging.INFO)
-        sys.exit(0)
     else:
         log_msg(_("Unattended-upgrades stopped. There may be upgrades"
                   " left to be installed in the next run."), logging.INFO)
-        sys.exit(1)
+    sys.exit(0)
 
 
 class UnattendedUpgradesShutdown():
@@ -322,7 +321,7 @@ class UnattendedUpgradesShutdown():
             log_progress()
             if self.on_shutdown_mode_uu_proc.poll() is not None:
                 # unattended-upgrades stopped on its own
-                exit_log_result(True)
+                exit_log_result(self.on_shutdown_mode_uu_proc.returncode == 0)
             else:
                 return True
         return False
@@ -350,7 +349,7 @@ class UnattendedUpgradesShutdown():
         if res > 0:
             logging.debug("lock not taken")
             if self.lock_was_taken:
-                exit_log_result(self.signal_sent)
+                exit_log_result(not self.signal_sent)
             else:
                 sys.exit(0)
         self.lock_was_taken = True
