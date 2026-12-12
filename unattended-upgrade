@@ -2670,6 +2670,59 @@ def try_nice(increment):
         os.nice(old_priority - os.nice(0))
 
 
+@contextlib.contextmanager
+def batch_needrestart(options: Options, logfile_dpkg: str):
+    """Run the needrestart hook of apt once, after all the upgrade steps
+
+    The hook runs from DPkg::Post-Invoke after every minimal step, and it
+    may restart the same service again and again until systemd refuses to
+    start it (Debian #1100685).
+    """
+    hooks = [hook for hook in apt_pkg.config.value_list("DPkg::Post-Invoke")
+             if "needrestart/apt-pinvoke" in hook]
+    # apt runs the hooks inside DPkg::Chroot-Directory, leave that case alone
+    if (not hooks or options.dry_run or options.download_only
+            or "NEEDRESTART_SUSPEND" in os.environ
+            or apt_pkg.config.find_dir("DPkg::Chroot-Directory", "/") != "/"):
+        yield
+        return
+    # every dpkg run of u-u writes to its log, see LogInstallProgress.fork()
+    log_stat = _stat_or_none(logfile_dpkg)
+    os.environ["NEEDRESTART_SUSPEND"] = "unattended-upgrades"
+    try:
+        yield
+    finally:
+        del os.environ["NEEDRESTART_SUSPEND"]
+        dpkg_ran = _stat_or_none(logfile_dpkg) != log_stat
+        if dpkg_ran and SIGNAL_STOP_REQUEST:
+            # the restarts could wait for the stop job of the unit running
+            # u-u, and so deadlock with it
+            logging.warning("Stop requested, needrestart will run after the "
+                            "next package installation")
+        elif dpkg_ran:
+            _run_needrestart_hooks(hooks, logfile_dpkg)
+
+
+def _stat_or_none(path: str) -> tuple[int, int, int] | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (st.st_ino, st.st_size, st.st_mtime_ns)
+
+
+def _run_needrestart_hooks(hooks: list[str], logfile_dpkg: str) -> None:
+    with open(logfile_dpkg, "a") as log:
+        for hook in hooks:
+            logging.debug("Running the needrestart hook: %s", hook)
+            try:
+                subprocess.call(["/bin/sh", "-c", hook], cwd="/tmp",
+                                stdin=subprocess.DEVNULL, stdout=log,
+                                stderr=subprocess.STDOUT)
+            except OSError as e:
+                logging.warning("Could not run %s: %s", hook, e)
+
+
 def main(options: Options, rootdir: str = "/") -> int:
     # useful for testing
     if not rootdir == "/":
@@ -2695,8 +2748,9 @@ def main(options: Options, rootdir: str = "/") -> int:
     plugin_manager = PluginManager()
 
     try:
-        res = run(options, rootdir, mem_log, logfile_dpkg,
-                  install_start_time)
+        with batch_needrestart(options, logfile_dpkg):
+            res = run(options, rootdir, mem_log, logfile_dpkg,
+                      install_start_time)
         logging.debug("upgrade result: %s %s" % (res.success, res.result_str))
 
         if res.update_stamp and not options.dry_run:
