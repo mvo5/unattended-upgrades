@@ -174,6 +174,25 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
         self.assertFalse(os.path.exists(self.marker))
         self.assertEqual(self.ret, 0)
 
+    def test_install_on_shutdown_unchanged(self):
+        # with InstallOnShutdown every upgrade is installed on shutdown
+        # already, the field changes nothing
+        with open(self.apt_conf, "a") as fp:
+            fp.write('Unattended-Upgrade::InstallOnShutdown "true";\n')
+        self.addCleanup(apt.apt_pkg.config.clear,
+                        "Unattended-Upgrade::InstallOnShutdown")
+        with patch.object(unattended_upgrade.UnattendedUpgradesCache,
+                          "find_deferred_versions") as scan:
+            log = self.run_uu()
+            self.assertIn("Configured to install on shutdown", log)
+            self.assertFalse(os.path.exists(self.marker))
+            os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"] = "1"
+            log = self.run_uu()
+        scan.assert_not_called()
+        self.assertIn("Packages that were upgraded: test-package "
+                      "test-package-dependency test-package-other\n", log)
+        self.assertFalse(os.path.exists(self.marker))
+
     def test_installed_on_shutdown(self):
         os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"] = "1"
         log = self.run_uu()

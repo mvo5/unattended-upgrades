@@ -297,7 +297,9 @@ Supported Options Reference
  a new package with that field. The `--download-only` run of apt-daily
  downloads them in advance. While they are pending,
  `/var/run/unattended-upgrades-apply-on-shutdown` exists and the log
- reports them as kept back to be upgraded on the next shutdown.
+ reports them as kept back to be upgraded on the next shutdown. When this
+ option is true the field changes nothing, every upgrade is already
+ installed on shutdown.
 
 * `Unattended-Upgrade::MinBatteryLevel` - percentage or "ac-only" (default:"40")
  
