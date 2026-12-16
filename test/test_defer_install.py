@@ -32,7 +32,10 @@ if "--unpack" in sys.argv:
         content = fp.read()
     for arg in sys.argv:
         m = re.match(r".*/([^/_]+)_([^/_]+)_all\.deb$", arg)
-        if m:
+        if m and "Package: %s\n" % m.group(1) not in content:
+            content += ("\nPackage: %s\nStatus: install ok installed\n"
+                        "Architecture: all\nVersion: %s\n" % m.groups())
+        elif m:
             content = re.sub(
                 r"(Package: %s\n(?:[^\n]+\n)*?Version: )[^\n]+"
                 % re.escape(m.group(1)), r"\g<1>" + m.group(2), content)
@@ -148,6 +151,28 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
     def test_deferred_not_greedy(self):
         self.assert_deferred(self.run_uu(minimal_steps=False),
                              "Packages that will be upgraded")
+
+    def test_new_deferred_package(self):
+        # test-package now needs a package that is not installed yet, e.g.
+        # an NVIDIA series change
+        self.set_archive([
+            ("test-package", "2.0", "Depends: test-package-new (= 2.0)"),
+            ("test-package-new", "2.0", DEFERRED),
+            ("test-package-dependency", "2.0", ""),
+            ("test-package-other", "2.0", "")])
+        for minimal_steps in (True, False):
+            with self.subTest(minimal_steps=minimal_steps):
+                log = self.run_uu(minimal_steps=minimal_steps)
+                self.assertNotIn("test-package-new_2.0", log)
+                self.assertIn("Package test-package is kept back because a "
+                              "related package is kept back", log)
+                self.assertTrue(os.path.exists(self.marker))
+                self.assertEqual(self.ret, 0)
+        os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"] = "1"
+        log = self.run_uu()
+        self.assertIn("Packages that were upgraded: test-package\n", log)
+        self.assertFalse(os.path.exists(self.marker))
+        self.assertEqual(self.ret, 0)
 
     def test_installed_on_shutdown(self):
         os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"] = "1"

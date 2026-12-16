@@ -390,9 +390,11 @@ class UnattendedUpgradesCache(apt.Cache):
         self.defer_install = defer_install
         self.deferred_marker = deferred_marker
         # {package full name: deferred candidate version}, found on the
-        # first open(), the lists do not change while the cache is reopened
+        # first open(), the lists do not change while the cache is reopened;
+        # sanity_problem() adds the new packages with the field
         self.deferred_versions: dict[str, str] | None = None
-        self.deferred: list[tuple[apt_pkg.Package, apt_pkg.Version]] = []
+        self.deferred: list[tuple[apt_pkg.Package,
+                                  apt_pkg.Version | None]] = []
 
         self.allowed_origins = get_allowed_origins()
         logging.info(_("Allowed origins are: %s"),
@@ -582,7 +584,6 @@ class UnattendedUpgradesCache(apt.Cache):
         if self.deferred_versions is None:
             self.deferred_versions = self.find_deferred_versions()
         self.deferred = self.pending_deferred_pkgs(self.deferred_versions)
-        self.update_deferred_marker()
         self.keep_deferred_pkgs()
 
     def clear(self) -> None:
@@ -616,27 +617,29 @@ class UnattendedUpgradesCache(apt.Cache):
 
     def pending_deferred_pkgs(self, deferred_versions: dict[str, str]
                               ) -> list[tuple[apt_pkg.Package,
-                                              apt_pkg.Version]]:
-        """ The deferred packages not upgraded yet, with their installed
-            version
+                                              apt_pkg.Version | None]]:
+        """ The deferred packages not upgraded or installed yet, with their
+            installed version
         """
-        pending = []
+        pending: list[tuple[apt_pkg.Package, apt_pkg.Version | None]] = []
         for name, version in deferred_versions.items():
             try:
                 pkg = self._cache[name]
             except KeyError:
                 continue
             installed = pkg.current_ver
-            if (installed is not None
-                    and apt_pkg.version_compare(installed.ver_str,
-                                                version) < 0):
+            if (installed is None
+                    or apt_pkg.version_compare(installed.ver_str,
+                                               version) < 0):
                 pending.append((pkg, installed))
         return pending
 
     def keep_deferred_pkgs(self) -> None:
         if self.defer_install:
             for pkg, installed in self.deferred:
-                self._depcache.set_candidate_ver(pkg, installed)
+                # the new ones are kept back by sanity_problem()
+                if installed is not None:
+                    self._depcache.set_candidate_ver(pkg, installed)
 
     def is_deferred(self, pkg: apt_pkg.Package) -> bool:
         return any(p.id == pkg.id for p, _installed in self.deferred)
@@ -1698,13 +1701,28 @@ def sanity_problem(cache: UnattendedUpgradesCache,
                 return ("pkg %s is blacklisted or is not whitelisted"
                         % pkg.name)
             # check if the package is unsafe to upgrade unattended
+            record = pkg.candidate.record
             ignore_require_restart = apt_pkg.config.find_b(
                 "Unattended-Upgrade::IgnoreAppsRequireRestart", False)
-            upgrade_requires = pkg.candidate.record.get("Upgrade-Requires")
+            upgrade_requires = record.get("Upgrade-Requires")
             if pkg.marked_upgrade and ignore_require_restart is False \
                and upgrade_requires == "app-restart":
                 return ("pkg %s requires app-restart, it is not safe to "
                         "upgrade it unattended")
+            # a new package marked to be installed on shutdown, the ones
+            # already installed are kept by the cache
+            if (pkg.marked_install
+                    and DEFER_INSTALL_FIELD in record
+                    and record[DEFER_INSTALL_FIELD].lower() == "yes"
+                    and cache.deferred_versions is not None):
+                if pkg.fullname not in cache.deferred_versions:
+                    logging.debug("%s %s is deferred to shutdown",
+                                  pkg.fullname, pkg.candidate.version)
+                    cache.deferred_versions[pkg.fullname] = \
+                        pkg.candidate.version
+                    cache.deferred.append((pkg._pkg, None))
+                if cache.defer_install:
+                    return ("pkg %s is deferred to shutdown" % pkg.name)
     # check that the package we want to upgrade is in the change set
     if desired_pkg and desired_pkg not in changes:
         return ("pkg %s to be marked for upgrade/install is not marked "
@@ -3072,6 +3090,8 @@ def run(options: Options,
     def nothing_to_do_result() -> UnattendedUpgradesResult:
         logging.info(_("No packages found that can be upgraded unattended "
                        "and no pending auto-removals"))
+        # the checks may have found new packages to install on shutdown
+        cache.update_deferred_marker()
         pkgs_kept_back = cache.find_kept_packages(options.dry_run)
         return UnattendedUpgradesResult(
             kernel_pkgs_remove_success and not pkg_conffile_prompt,
@@ -3204,6 +3224,7 @@ def run(options: Options,
             and pkg_install_success):
         clean_downloaded_packages(fetcher)
 
+    cache.update_deferred_marker()
     pkgs_kept_back = cache.find_kept_packages(options.dry_run)
     return UnattendedUpgradesResult(
         successful_run, _("All upgrades installed"), pkgs,
