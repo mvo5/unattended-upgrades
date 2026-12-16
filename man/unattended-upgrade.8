@@ -51,6 +51,11 @@ show verbose output
 \fB--dry-run\fR
 Just simulate installing updates, do not actually do it
 .TP
+\fB--download-only\fR
+only download the upgrades, do not install them. APT's
+apt-daily.service runs unattended-upgrade with this option to download
+the upgrades in advance
+.TP
 \fB--minimal-upgrade-steps\fR
 perform upgrade in minimal steps (cancel with SIGINT). This is the default now.
 .TP
