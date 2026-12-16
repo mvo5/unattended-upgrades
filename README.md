@@ -457,5 +457,19 @@ Unattended-Upgrade::Automatic-Reboot-Time "02:00";
  ```
  The default is the daemon facility.
 
+* `Unattended-Upgrade::Verbose` - boolean (default:False)
+
+ Also print the info messages of the log on standard output, together
+ with the output of dpkg, like the `--verbose` option. Both are written
+ to the log files in /var/log/unattended-upgrades/ in any case.
+
+* `Unattended-Upgrade::Debug` - boolean (default:False)
+
+ Also write debug messages to the log, and print them on standard
+ output together with the info messages and the output of dpkg, like
+ the `--debug` option. It enables the debug messages of
+ unattended-upgrade-shutdown too, in
+ `/var/log/unattended-upgrades/unattended-upgrades-shutdown.log`.
+
 
 ![](https://github.com/mvo5/unattended-upgrades/workflows/build/badge.svg)
