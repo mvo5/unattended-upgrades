@@ -57,6 +57,8 @@ from threading import Event
 # written by unattended-upgrade while upgrades marked
 # Defer-Install-To-Shutdown are pending
 DEFERRED_MARKER_FILE = "/var/run/unattended-upgrades-apply-on-shutdown"
+# the pending deferred upgrades, the marker is lost on reboot
+DEFERRED_RECORD_FILE = "/var/lib/unattended-upgrades/deferred"
 
 try:
     import apt_pkg
@@ -112,6 +114,35 @@ def signal_stop_unattended_upgrade():
         except ProcessLookupError:
             logging.debug("sending SIGTERM failed because unattended-upgrades "
                           "already stopped")
+
+
+def restore_deferred_marker(rootdir: str = "/") -> bool:
+    """ Create the marker again at boot while the recorded deferred upgrades
+        are not installed, returns True if it did
+    """
+    marker = os.path.join(rootdir, DEFERRED_MARKER_FILE.lstrip("/"))
+    record = os.path.join(rootdir, DEFERRED_RECORD_FILE.lstrip("/"))
+    if os.path.exists(marker) or not os.path.exists(record):
+        return False
+    with open(record) as f:
+        wanted = [line.split() for line in f if len(line.split()) == 3]
+    # init_config() alone sets neither Dir::State::status nor the versioning
+    apt_pkg.init_system()
+    installed = {}
+    with open(apt_pkg.config.find_file("Dir::State::status")) as f:
+        for section in apt_pkg.TagFile(f):
+            if section.get("Status", "").endswith(" installed"):
+                installed[(section["Package"], section["Architecture"])] = \
+                    section["Version"]
+    if all(apt_pkg.version_compare(installed.get((name, arch), "0"),
+                                   version) >= 0
+           for name, arch, version in wanted):
+        os.unlink(record)
+        return False
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    with open(marker, "w"):
+        pass
+    return True
 
 
 def exit_log_result(success):
@@ -416,6 +447,17 @@ def main():
     logging.basicConfig(filename=logfile,
                         level=level,
                         format="%(asctime)s %(levelname)s - %(message)s")
+
+    # started at boot, with InstallOnShutdown nothing is deferred
+    try:
+        if (options.wait_for_signal
+                and not apt_pkg.config.find_b(
+                    "Unattended-Upgrade::InstallOnShutdown", False)
+                and restore_deferred_marker()):
+            logging.info("Deferred upgrades are pending, restored %s",
+                         DEFERRED_MARKER_FILE)
+    except Exception:
+        logging.exception("Could not restore %s", DEFERRED_MARKER_FILE)
 
     UnattendedUpgradesShutdown(options).run()
 

@@ -83,6 +83,16 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
             pass
         self.marker = os.path.join(
             self.rootdir, unattended_upgrade.DEFERRED_MARKER_FILE)
+        self.record = os.path.join(self.rootdir,
+                                   unattended_upgrade.DEFERRED_RECORD_FILE)
+        self.tried = os.path.join(self.rootdir,
+                                  unattended_upgrade.DEFERRED_TRIED_FILE)
+        flag = os.path.join(self.rootdir, "var", "run", "reboot-required")
+        for name, path in (("REBOOT_REQUIRED_FILE", flag),
+                           ("REBOOT_REQUIRED_PKGS_FILE", flag + ".pkgs")):
+            patcher = patch.object(unattended_upgrade, name, path)
+            patcher.start()
+            self.addCleanup(patcher.stop)
         os.environ.pop("UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN",
                        None)
         self.addCleanup(os.environ.pop,
@@ -202,6 +212,60 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
         self.assertFalse(os.path.exists(self.marker))
         self.assertEqual(self.ret, 0)
 
+    def test_reboot_requested(self):
+        for _i in range(2):
+            self.run_uu()
+            with open(unattended_upgrade.REBOOT_REQUIRED_PKGS_FILE) as fp:
+                self.assertEqual(fp.read(), "test-package-dependency\n")
+        with open(self.record) as fp:
+            self.assertEqual(fp.read(), "test-package-dependency all 2.0\n")
+        # the shutdown run installs them, the next run drops the record
+        os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"] = "1"
+        self.run_uu()
+        self.assertTrue(os.path.exists(self.tried))
+        del os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"]
+        self.run_uu()
+        self.assertFalse(os.path.exists(self.record))
+        self.assertFalse(os.path.exists(self.tried))
+
+    def test_reboot_requested_for_new_package(self):
+        self.set_archive([
+            ("test-package", "2.0", "Depends: test-package-new (= 2.0)"),
+            ("test-package-new", "2.0", DEFERRED),
+            ("test-package-dependency", "2.0", ""),
+            ("test-package-other", "2.0", "")])
+        self.run_uu()
+        with open(unattended_upgrade.REBOOT_REQUIRED_PKGS_FILE) as fp:
+            self.assertEqual(fp.read(), "test-package-new\n")
+        with open(self.record) as fp:
+            self.assertEqual(fp.read(), "test-package-new all 2.0\n")
+
+    def test_no_reboot_loop_after_failed_shutdown(self):
+        with open(self.apt_conf, "a") as fp:
+            fp.write('Unattended-Upgrade::Automatic-Reboot "true";\n')
+        self.addCleanup(apt.apt_pkg.config.clear,
+                        "Unattended-Upgrade::Automatic-Reboot")
+        with patch.object(unattended_upgrade,
+                          "schedule_shutdown") as reboot:
+            self.run_uu()
+            reboot.assert_called_once()
+            # the shutdown run stops before opening the cache
+            os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"] = "1"
+            with patch.object(unattended_upgrade.apt_pkg, "pkgsystem_lock",
+                              side_effect=SystemError):
+                self.run_uu()
+            self.assertEqual(self.ret, 1)
+            del os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"]
+            reboot.reset_mock()
+            log = self.run_uu()
+            reboot.assert_not_called()
+            self.assertIn("not rebooting because the shutdown did not "
+                          "install the deferred upgrades", log)
+            # another reboot request that does not list its packages
+            os.unlink(unattended_upgrade.REBOOT_REQUIRED_PKGS_FILE)
+            self.run_uu()
+            reboot.assert_called_once()
+
     def test_downloaded_by_download_only(self):
         log = self.run_uu(minimal_steps=False, download_only=True)
         self.assertIn("pkgs that look like they should be upgraded: "
@@ -214,6 +278,8 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
         self.assertIn("Packages that were upgraded: test-package-other\n",
                       log)
         self.assertFalse(os.path.exists(self.marker))
+        self.assertFalse(os.path.exists(os.path.join(
+            self.rootdir, "var", "run", "reboot-required")))
 
     def test_marker_removed_without_deferred_upgrades(self):
         self.set_archive([
@@ -318,6 +384,32 @@ class TestShutdownHelper(unittest.TestCase):
         popen.assert_called_once()
         self.assertEqual(popen.call_args.kwargs["env"][
             "UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"], "1")
+
+    def test_restore_marker_at_boot(self):
+        status = os.path.join(self.tempdir, "status")
+        with open(status, "w") as fp:
+            fp.write("Package: foo\nStatus: install ok installed\n"
+                     "Architecture: all\nVersion: 1.0\n")
+        old_status = self.uus.apt_pkg.config.find("Dir::State::status")
+        self.uus.apt_pkg.config.set("Dir::State::status", status)
+        self.addCleanup(self.uus.apt_pkg.config.set, "Dir::State::status",
+                        old_status)
+        marker = os.path.join(self.tempdir,
+                              self.uus.DEFERRED_MARKER_FILE.lstrip("/"))
+        record = os.path.join(self.tempdir,
+                              self.uus.DEFERRED_RECORD_FILE.lstrip("/"))
+        os.makedirs(os.path.dirname(record))
+        with open(record, "w") as fp:
+            fp.write("foo all 2.0\n")
+        self.assertTrue(self.uus.restore_deferred_marker(self.tempdir))
+        self.assertTrue(os.path.exists(marker))
+        # installed: the record is stale
+        os.unlink(marker)
+        with open(record, "w") as fp:
+            fp.write("foo all 1.0\n")
+        self.assertFalse(self.uus.restore_deferred_marker(self.tempdir))
+        self.assertFalse(os.path.exists(marker))
+        self.assertFalse(os.path.exists(record))
 
 
 if __name__ == "__main__":

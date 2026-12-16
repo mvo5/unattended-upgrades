@@ -297,7 +297,10 @@ Supported Options Reference
  a new package with that field. The `--download-only` run of apt-daily
  downloads them in advance. While they are pending,
  `/var/run/unattended-upgrades-apply-on-shutdown` exists and the log
- reports them as kept back to be upgraded on the next shutdown. When this
+ reports them as kept back to be upgraded on the next shutdown. They are
+ also added to `/var/run/reboot-required`, so the reboot notifications
+ and `Automatic-Reboot` apply to them; if a shutdown did not install them,
+ `Automatic-Reboot` does not reboot again for the same versions. When this
  option is true the field changes nothing, every upgrade is already
  installed on shutdown.
 
