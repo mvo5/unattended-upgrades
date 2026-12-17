@@ -3,6 +3,7 @@
 import hashlib
 import importlib.machinery
 import importlib.util
+import itertools
 import logging
 import os
 import shutil
@@ -183,6 +184,41 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
         self.assertIn("Packages that were upgraded: test-package\n", log)
         self.assertFalse(os.path.exists(self.marker))
         self.assertEqual(self.ret, 0)
+
+    def test_marker_on_early_return(self):
+        archives = os.path.join(self.rootdir, "var", "cache", "apt",
+                                "archives")
+        for case in ("installed", "new"):
+            if case == "new":
+                self.set_archive([
+                    ("test-package", "2.0",
+                     "Depends: test-package-new (= 2.0)"),
+                    ("test-package-new", "2.0", DEFERRED),
+                    ("test-package-dependency", "2.0", ""),
+                    ("test-package-other", "2.0", "")])
+            with self.subTest(case=case, early="fetch failed"):
+                # the other upgrade can not be downloaded
+                deb = os.path.join(archives, "test-package-other_2.0_all.deb")
+                os.rename(deb, deb + ".moved")
+                self.run_uu(minimal_steps=False)
+                os.rename(deb + ".moved", deb)
+                self.assertEqual(self.ret, 1)
+                self.assertTrue(os.path.exists(self.marker))
+                os.unlink(self.marker)
+            # the greedy run stops before checking the step that needs a
+            # new package, so it only knows the installed ones
+            steps = (False, True) if case == "installed" else (False,)
+            for minimal_steps in steps:
+                with self.subTest(case=case, early="stop requested",
+                                  minimal_steps=minimal_steps):
+                    # e.g. on battery once the run has started
+                    with patch.object(unattended_upgrade, "should_stop",
+                                      side_effect=itertools.chain(
+                                          [False], itertools.repeat(True))):
+                        self.run_uu(minimal_steps=minimal_steps)
+                    self.assertEqual(self.ret, 1)
+                    self.assertTrue(os.path.exists(self.marker))
+                    os.unlink(self.marker)
 
     def test_install_on_shutdown_unchanged(self):
         # with InstallOnShutdown every upgrade is installed on shutdown

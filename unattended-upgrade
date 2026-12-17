@@ -594,6 +594,16 @@ class UnattendedUpgradesCache(apt.Cache):
             self.deferred_versions = self.find_deferred_versions()
         self.deferred = self.pending_deferred_pkgs(
             self.deferred_versions or {})
+        if self.deferred and self.defer_install and self.deferred_marker:
+            # already for the runs that return early, the end of the run
+            # writes the record and removes the marker when nothing is left
+            try:
+                os.makedirs(os.path.dirname(self.deferred_marker),
+                            exist_ok=True)
+                with open(self.deferred_marker, "w"):
+                    pass
+            except OSError as e:
+                logging.error("Could not update the deferred upgrades: %s", e)
         self.keep_deferred_pkgs()
 
     def clear(self) -> None:
@@ -3089,6 +3099,10 @@ def run(options: Options,
         pkgs = [pkg.name for pkg in pkgs_to_upgrade]
         logging.debug("pkgs that look like they should be upgraded: %s"
                       % "\n".join(pkgs))
+        if not greedy and not options.download_only:
+            # the checks found the new packages to install on shutdown, for
+            # the runs that return before the end
+            cache.update_deferred_marker()
 
     pkg_conffile_prompt = False
     fetcher: apt_pkg.Acquire | None = None
@@ -3241,6 +3255,7 @@ def run(options: Options,
             if greedy and pkgs_upgraded:
                 logging.info(_("Packages that were upgraded: %s"),
                              " ".join(sorted(pkgs_upgraded)))
+            cache.update_deferred_marker()
             return UnattendedUpgradesResult(
                 False, _("Upgrade was interrupted"),
                 pkgs=sorted(pkgs_upgraded),
