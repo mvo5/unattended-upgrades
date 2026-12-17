@@ -304,6 +304,14 @@ Supported Options Reference
  When this option is true the field changes nothing, every upgrade is
  already installed on shutdown.
 
+ To skip them on the next shutdown, call `Skip()` on the D-Bus interface
+ `com.ubuntu.UnattendedUpgrade.Deferred` (`Enable()` undoes it,
+ `GetStatus()` shows the state). The skip lasts until reboot:
+
+     busctl call com.ubuntu.UnattendedUpgrade.Deferred \
+         /com/ubuntu/UnattendedUpgrade/Deferred \
+         com.ubuntu.UnattendedUpgrade.Deferred Skip
+
 * `Unattended-Upgrade::MinBatteryLevel` - percentage or "ac-only" (default:"40")
  
  The average charge of the batteries, in percent, needed to upgrade

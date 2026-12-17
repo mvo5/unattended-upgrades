@@ -424,12 +424,17 @@ class TestShutdownHelper(unittest.TestCase):
         self.addCleanup(self.uus.apt_pkg.config.clear,
                         "Unattended-Upgrade::InstallOnShutdown")
 
-    def shutdown_mode(self):
+    def helper(self):
         helper = object.__new__(self.uus.UnattendedUpgradesShutdown)
         helper.options = MagicMock(stop_only=False)
         helper.apt_pkg_reinit_done = True
         helper.on_shutdown_mode = None
+        helper.deferred_skipped = False
         helper.stop_signal_received = Event()
+        return helper
+
+    def shutdown_mode(self, helper=None):
+        helper = helper or self.helper()
         with patch.object(self.uus.subprocess, "Popen") as popen, \
                 patch.object(self.uus, "log_msg"), \
                 patch.object(self.uus, "log_progress"):
@@ -450,6 +455,103 @@ class TestShutdownHelper(unittest.TestCase):
         popen.assert_called_once()
         self.assertEqual(popen.call_args.kwargs["env"][
             "UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"], "1")
+
+    def control(self, authorized=True):
+        """The D-Bus object of a helper, polkit answers authorized"""
+        helper = self.helper()
+        control = self.uus.DeferredControl(helper)
+        control.bus = MagicMock()
+
+        def check(*args, **kwargs):
+            reply_handler, error_handler = args[6:8]
+            if authorized is None:
+                error_handler(Exception("polkit is not running"))
+            else:
+                reply_handler((authorized, False, {}))
+        control.bus.call_async.side_effect = check
+        return helper, control
+
+    def call(self, control, method):
+        """Call a method of control, returns its error or None"""
+        reply, error = MagicMock(), MagicMock()
+        getattr(control, method)(":1.42", reply, error)
+        if error.called:
+            reply.assert_not_called()
+            return error.call_args.args[0]
+        reply.assert_called_once_with()
+        return None
+
+    def test_skip_and_enable(self):
+        with open(self.marker, "w"):
+            pass
+        helper, control = self.control()
+        self.assertEqual(control.GetStatus(),
+                         {"pending": True, "skipped": False})
+        self.assertIsNone(self.call(control, "Skip"))
+        self.assertEqual(control.GetStatus(),
+                         {"pending": True, "skipped": True})
+        action = control.bus.call_async.call_args.args[5][1]
+        self.assertEqual(action, "com.ubuntu.UnattendedUpgrade.Deferred.Skip")
+        self.assertIsNone(self.call(control, "Enable"))
+        self.assertFalse(helper.deferred_skipped)
+        self.assertEqual(control.bus.call_async.call_args.args[5][1],
+                         "com.ubuntu.UnattendedUpgrade.Deferred.Enable")
+        # skipped, the marker does not start the shutdown run
+        self.call(control, "Skip")
+        mode, popen = self.shutdown_mode(helper)
+        self.assertFalse(mode)
+        popen.assert_not_called()
+        # and the shutdown has started
+        self.assertIsInstance(self.call(control, "Enable"), self.uus.Failed)
+        self.assertTrue(helper.deferred_skipped)
+
+    def test_enabled_again(self):
+        with open(self.marker, "w"):
+            pass
+        helper, control = self.control()
+        self.call(control, "Skip")
+        self.call(control, "Enable")
+        mode, popen = self.shutdown_mode(helper)
+        self.assertTrue(mode)
+        popen.assert_called_once()
+
+    def test_skip_without_pending_upgrades(self):
+        helper, control = self.control()
+        self.assertIsNone(self.call(control, "Skip"))
+        self.assertIsNone(self.call(control, "Enable"))
+        control.bus.call_async.assert_not_called()
+        self.assertEqual(control.GetStatus(),
+                         {"pending": False, "skipped": False})
+
+    def test_skip_with_install_on_shutdown(self):
+        with open(self.marker, "w"):
+            pass
+        self.uus.apt_pkg.config.set(
+            "Unattended-Upgrade::InstallOnShutdown", "true")
+        helper, control = self.control()
+        self.call(control, "Skip")
+        mode, popen = self.shutdown_mode(helper)
+        self.assertTrue(mode)
+        popen.assert_called_once()
+
+    def test_skip_not_authorized(self):
+        with open(self.marker, "w"):
+            pass
+        for authorized in (False, None):
+            with self.subTest(authorized=authorized):
+                helper, control = self.control(authorized)
+                error = self.call(control, "Skip")
+                self.assertIsInstance(error, self.uus.AccessDenied)
+                self.assertFalse(helper.deferred_skipped)
+
+    def test_skip_after_shutdown_started(self):
+        with open(self.marker, "w"):
+            pass
+        helper, control = self.control()
+        self.shutdown_mode(helper)
+        self.assertIsInstance(self.call(control, "Skip"), self.uus.Failed)
+        self.assertFalse(helper.deferred_skipped)
+        control.bus.call_async.assert_not_called()
 
     def test_restore_marker_at_boot(self):
         status = os.path.join(self.tempdir, "status")

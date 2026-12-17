@@ -1,0 +1,55 @@
+<node>
+  <!--
+    com.ubuntu.UnattendedUpgrade.Deferred:
+
+    Exported by unattended-upgrade-shutdown while the system is running.
+    The upgrades marked Defer-Install-To-Shutdown are installed on the next
+    shutdown; a desktop shutdown dialog can use this interface to skip them
+    on the shutdown of the current boot, and to undo that, e.g. when the
+    shutdown request fails. A skip lasts until the next boot, the upgrades
+    are offered again on the following shutdown. Skip() and Enable() are
+    authorized with polkit and fail once the shutdown has started. With
+    Unattended-Upgrade::InstallOnShutdown every upgrade is installed on
+    shutdown regardless of a skip.
+  -->
+  <interface name="com.ubuntu.UnattendedUpgrade.Deferred">
+    <!--
+      GetStatus:
+      @status: The state of the deferred upgrades
+
+      <variablelist>
+        <varlistentry>
+          <term>pending b</term>
+          <listitem><para>
+            Deferred upgrades are waiting to be installed on shutdown
+          </para></listitem>
+        </varlistentry>
+        <varlistentry>
+          <term>skipped b</term>
+          <listitem><para>
+            They are not installed on the shutdown of this boot
+          </para></listitem>
+        </varlistentry>
+      </variablelist>
+    -->
+    <method name="GetStatus">
+      <arg name="status" type="a{sv}" direction="out"/>
+    </method>
+
+    <!--
+      Skip:
+
+      Do not install the deferred upgrades on the shutdown of this boot.
+      Succeeds without effect when none are pending.
+    -->
+    <method name="Skip"/>
+
+    <!--
+      Enable:
+
+      Install skipped deferred upgrades on the next shutdown again.
+      Succeeds without effect when nothing was skipped.
+    -->
+    <method name="Enable"/>
+  </interface>
+</node>

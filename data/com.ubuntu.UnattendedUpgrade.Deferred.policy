@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1.0/policyconfig.dtd">
+<policyconfig>
+  <action id="com.ubuntu.UnattendedUpgrade.Deferred.Skip">
+    <description gettext-domain="unattended-upgrades">Skip installing the deferred updates at shutdown</description>
+    <message gettext-domain="unattended-upgrades">To skip installing the deferred updates at shutdown you need to authenticate.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+  <action id="com.ubuntu.UnattendedUpgrade.Deferred.Enable">
+    <description gettext-domain="unattended-upgrades">Install the deferred updates at shutdown</description>
+    <message gettext-domain="unattended-upgrades">To install the deferred updates at shutdown you need to authenticate.</message>
+    <defaults>
+      <allow_any>no</allow_any>
+      <allow_inactive>no</allow_inactive>
+      <allow_active>auth_self</allow_active>
+    </defaults>
+  </action>
+</policyconfig>
