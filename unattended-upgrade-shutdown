@@ -28,6 +28,7 @@
 from __future__ import annotations
 
 import dbus
+import dbus.service
 import signal
 import sys
 import time
@@ -53,6 +54,18 @@ except (ImportError, ValueError):
 from optparse import OptionParser, Values
 from gettext import gettext as _
 from threading import Event
+
+# written by unattended-upgrade while upgrades marked
+# Defer-Install-To-Shutdown are pending
+DEFERRED_MARKER_FILE = "/var/run/unattended-upgrades-apply-on-shutdown"
+# the pending deferred upgrades, the marker is lost on reboot
+DEFERRED_RECORD_FILE = "/var/lib/unattended-upgrades/deferred"
+# lets the desktop skip the deferred upgrades on the shutdown of this boot,
+# see com.ubuntu.UnattendedUpgrade.Deferred.xml
+DEFERRED_INTERFACE = "com.ubuntu.UnattendedUpgrade.Deferred"
+DEFERRED_OBJECT_PATH = "/com/ubuntu/UnattendedUpgrade/Deferred"
+# the caller may need some time to authenticate
+POLKIT_TIMEOUT = 300
 
 try:
     import apt_pkg
@@ -110,6 +123,119 @@ def signal_stop_unattended_upgrade():
                           "already stopped")
 
 
+def restore_deferred_marker(rootdir: str = "/") -> bool:
+    """ Create the marker again at boot while the recorded deferred upgrades
+        are not installed, returns True if it did
+    """
+    marker = os.path.join(rootdir, DEFERRED_MARKER_FILE.lstrip("/"))
+    record = os.path.join(rootdir, DEFERRED_RECORD_FILE.lstrip("/"))
+    if os.path.exists(marker) or not os.path.exists(record):
+        return False
+    with open(record) as f:
+        wanted = [line.split() for line in f if len(line.split()) == 3]
+    # init_config() alone sets neither Dir::State::status nor the versioning
+    apt_pkg.init_system()
+    installed = {}
+    with open(apt_pkg.config.find_file("Dir::State::status")) as f:
+        for section in apt_pkg.TagFile(f):
+            if section.get("Status", "").endswith(" installed"):
+                installed[(section["Package"], section["Architecture"])] = \
+                    section["Version"]
+    if all(apt_pkg.version_compare(installed.get((name, arch), "0"),
+                                   version) >= 0
+           for name, arch, version in wanted):
+        os.unlink(record)
+        return False
+    os.makedirs(os.path.dirname(marker), exist_ok=True)
+    with open(marker, "w"):
+        pass
+    return True
+
+
+class AccessDenied(dbus.DBusException):
+    _dbus_error_name = "org.freedesktop.DBus.Error.AccessDenied"
+
+
+class Failed(dbus.DBusException):
+    _dbus_error_name = "org.freedesktop.DBus.Error.Failed"
+
+
+class DeferredControl(dbus.service.Object):
+    """ Skip, or install again, the deferred upgrades on the shutdown of
+        this boot, the interface follows the one used to postpone the
+        upgrades on Ubuntu desktops
+    """
+
+    def __init__(self, helper: UnattendedUpgradesShutdown,
+                 bus_name: dbus.service.BusName | None = None) -> None:
+        # not exported without bus_name, e.g. in the tests
+        super().__init__(
+            object_path=DEFERRED_OBJECT_PATH if bus_name else None,
+            bus_name=bus_name)
+        self.helper = helper
+        self.bus = bus_name.get_bus() if bus_name else None
+
+    @dbus.service.method(DEFERRED_INTERFACE, in_signature="",
+                         out_signature="a{sv}")
+    def GetStatus(self) -> dict[str, dbus.Boolean]:
+        return {"pending": dbus.Boolean(os.path.exists(DEFERRED_MARKER_FILE)),
+                "skipped": dbus.Boolean(self.helper.deferred_skipped)}
+
+    @dbus.service.method(DEFERRED_INTERFACE, in_signature="",
+                         out_signature="", sender_keyword="sender",
+                         async_callbacks=("reply", "error"))
+    def Skip(self, sender, reply, error) -> None:
+        # nothing to skip without pending deferred upgrades
+        self.set_skipped(
+            os.path.exists(DEFERRED_MARKER_FILE), "Skip", sender, reply,
+            error)
+
+    @dbus.service.method(DEFERRED_INTERFACE, in_signature="",
+                         out_signature="", sender_keyword="sender",
+                         async_callbacks=("reply", "error"))
+    def Enable(self, sender, reply, error) -> None:
+        self.set_skipped(False, "Enable", sender, reply, error)
+
+    def set_skipped(self, skipped: bool, method: str, sender: str,
+                    reply, error) -> None:
+        def started() -> bool:
+            # decided once the shutdown iterations start
+            if self.helper.on_shutdown_mode is None:
+                return False
+            error(Failed(_("The shutdown has already started")))
+            return True
+
+        def on_result(result) -> None:
+            if not result[0]:
+                error(AccessDenied(_("Polkit returned not authorized")))
+            elif not started():
+                self.helper.deferred_skipped = skipped
+                logging.info("%s() called by %s", method, sender)
+                reply()
+
+        def on_error(e: Exception) -> None:
+            logging.warning("Could not check %s with polkit: %s", action, e)
+            error(AccessDenied(_("Failed to interrogate Polkit")))
+
+        if started():
+            return
+        if skipped == self.helper.deferred_skipped:
+            reply()
+            return
+        action = DEFERRED_INTERFACE + "." + method
+        assert self.bus is not None, "not exported"
+        # AllowUserInteraction, the caller's agent may ask to authenticate
+        self.bus.call_async(
+            "org.freedesktop.PolicyKit1",
+            "/org/freedesktop/PolicyKit1/Authority",
+            "org.freedesktop.PolicyKit1.Authority", "CheckAuthorization",
+            "(sa{sv})sa{ss}us",
+            (("system-bus-name",
+              {"name": dbus.String(sender, variant_level=1)}),
+             action, {}, 1, ""),
+            on_result, on_error, timeout=POLKIT_TIMEOUT)
+
+
 def exit_log_result(success):
     if success:
         log_msg(_("All upgrades installed"), logging.INFO)
@@ -130,6 +256,9 @@ class UnattendedUpgradesShutdown():
         self.shutdown_pending = False
         self.on_shutdown_mode = None
         self.on_shutdown_mode_uu_proc = None
+        # set by DeferredControl.Skip()
+        self.deferred_skipped = False
+        self.deferred_control: DeferredControl | None = None
         self.start_time = None
         self.lock_was_taken = False
         self.signal_sent = False
@@ -258,6 +387,15 @@ class UnattendedUpgradesShutdown():
         for sig in (signal.SIGTERM, signal.SIGHUP):
             signal_add(GLib.PRIORITY_DEFAULT, sig, signal_handler, None, None)
         if self.options.wait_for_signal:
+            try:
+                self.deferred_control = DeferredControl(
+                    self, dbus.service.BusName(
+                        DEFERRED_INTERFACE, dbus.SystemBus(),
+                        do_not_queue=True))
+            except dbus.exceptions.DBusException as e:
+                logging.warning("Could not register %s: %s",
+                                DEFERRED_INTERFACE, e)
+
             def prepare_for_shutdown_handler(active):
                 """ Handle PrepareForShutdown() """
                 if not active:
@@ -306,8 +444,13 @@ class UnattendedUpgradesShutdown():
                 not self.options.stop_only
                 and not self.stop_signal_received.is_set()
                 and self.apt_pkg_reinit_done
-                and apt_pkg.config.find_b(
-                    "Unattended-Upgrade::InstallOnShutdown", False))
+                and (apt_pkg.config.find_b(
+                    "Unattended-Upgrade::InstallOnShutdown", False)
+                    or (os.path.exists(DEFERRED_MARKER_FILE)
+                        and not self.deferred_skipped)))
+            if not self.on_shutdown_mode and self.deferred_skipped:
+                logging.info("Not installing the deferred upgrades on this "
+                             "shutdown, they were skipped")
             if self.on_shutdown_mode:
                 env = os.environ.copy()
                 env["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"] = "1"
@@ -414,6 +557,17 @@ def main():
     logging.basicConfig(filename=logfile,
                         level=level,
                         format="%(asctime)s %(levelname)s - %(message)s")
+
+    # started at boot, with InstallOnShutdown nothing is deferred
+    try:
+        if (options.wait_for_signal
+                and not apt_pkg.config.find_b(
+                    "Unattended-Upgrade::InstallOnShutdown", False)
+                and restore_deferred_marker()):
+            logging.info("Deferred upgrades are pending, restored %s",
+                         DEFERRED_MARKER_FILE)
+    except Exception:
+        logging.exception("Could not restore %s", DEFERRED_MARKER_FILE)
 
     UnattendedUpgradesShutdown(options).run()
 

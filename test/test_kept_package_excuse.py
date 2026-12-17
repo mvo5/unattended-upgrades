@@ -13,7 +13,7 @@ from test.test_base import TestBase
 class TestKeptPackageExcuse(TestBase):
 
     def excuse(self, whitelist=(), strict_whitelist=False, blacklist=(),
-               hold=False, trusted=True):
+               hold=False, trusted=True, deferred=False):
         pkg = Mock()
         pkg.name = "foo"
         pkg.selected_state = (apt_pkg.SELSTATE_HOLD if hold
@@ -22,7 +22,7 @@ class TestKeptPackageExcuse(TestBase):
         # the method does not use the cache itself
         return UnattendedUpgradesCache.kept_package_excuse(
             None, pkg, blacklist, whitelist, strict_whitelist,
-            better_version)
+            better_version, deferred)
 
     def test_held(self):
         self.assertEqual(self.excuse(hold=True),
@@ -47,6 +47,14 @@ class TestKeptPackageExcuse(TestBase):
         for whitelist in ((), ("foo",)):
             self.assertEqual(self.excuse(whitelist=whitelist, trusted=False),
                              "Package foo's origin is not trusted.")
+
+    def test_deferred(self):
+        self.assertEqual(
+            self.excuse(deferred=True),
+            "Package foo is kept back to be upgraded on the next shutdown.")
+        # the reasons that also apply after the shutdown come first
+        self.assertEqual(self.excuse(hold=True, deferred=True),
+                         "Package foo is marked to be held back.")
 
     def test_other_reason(self):
         for whitelist in ((), ("foo",)):

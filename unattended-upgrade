@@ -50,6 +50,7 @@ import os
 import pwd
 import select
 import shlex
+import shutil
 import signal
 import socket
 import string
@@ -96,6 +97,14 @@ REBOOT_REQUIRED_FILE = "/var/run/reboot-required"
 REBOOT_REQUIRED_PKGS_FILE = "/var/run/reboot-required.pkgs"
 KEPT_PACKAGES_FILE = "var/lib/unattended-upgrades/kept-back"
 KEPT_PACKAGES_MAILED_FILE = "var/lib/unattended-upgrades/kept-back-mailed"
+# set while upgrades marked Defer-Install-To-Shutdown are pending, it makes
+# unattended-upgrade-shutdown install them on the next shutdown
+DEFERRED_MARKER_FILE = "var/run/unattended-upgrades-apply-on-shutdown"
+DEFER_INSTALL_FIELD = "Defer-Install-To-Shutdown"
+# the pending deferred upgrades and the ones a shutdown run tried to install,
+# kept across reboots
+DEFERRED_RECORD_FILE = "var/lib/unattended-upgrades/deferred"
+DEFERRED_TRIED_FILE = "var/lib/unattended-upgrades/deferred-tried"
 MAIL_BINARY = "/usr/bin/mail"
 SENDMAIL_BINARY = "/usr/sbin/sendmail"
 USERS = "/usr/bin/users"
@@ -378,8 +387,20 @@ class PluginManager:
 
 class UnattendedUpgradesCache(apt.Cache):
 
-    def __init__(self, rootdir: str) -> None:
+    def __init__(self, rootdir: str, defer_install: bool = False,
+                 deferred_marker: str | None = None) -> None:
         self._cached_candidate_pkgnames: set[str] = set()
+        self.rootdir = rootdir
+        # keep the installed version of the packages whose candidate is
+        # marked Defer-Install-To-Shutdown, they are installed on shutdown
+        self.defer_install = defer_install
+        self.deferred_marker = deferred_marker
+        # {package full name: deferred candidate version}, found on the
+        # first open(), the lists do not change while the cache is reopened;
+        # sanity_problem() adds the new packages with the field
+        self.deferred_versions: dict[str, str] | None = None
+        self.deferred: list[tuple[apt_pkg.Package,
+                                  apt_pkg.Version | None]] = []
 
         self.allowed_origins = get_allowed_origins()
         logging.info(_("Allowed origins are: %s"),
@@ -450,11 +471,10 @@ class UnattendedUpgradesCache(apt.Cache):
         for pkg in self:
             better_version = self.find_better_version(pkg)
             if better_version:
-                logging.info(self.kept_package_excuse(pkg._pkg,
-                                                      self.blacklist,
-                                                      self.whitelist,
-                                                      self.strict_whitelist,
-                                                      better_version))
+                logging.info(self.kept_package_excuse(
+                    pkg._pkg, self.blacklist, self.whitelist,
+                    self.strict_whitelist, better_version,
+                    self.defer_install and self.is_deferred(pkg._pkg)))
                 kept_packages.add(pkg, better_version, self)
         return kept_packages
 
@@ -462,7 +482,8 @@ class UnattendedUpgradesCache(apt.Cache):
                             blacklist: list[str],
                             whitelist: list[str],
                             strict_whitelist: bool,
-                            better_version: apt.package.Version
+                            better_version: apt.package.Version,
+                            deferred: bool = False,
                             ) -> str:
         """ Log the excuse the package is kept back for """
         if pkg.selected_state == apt_pkg.SELSTATE_HOLD:
@@ -480,6 +501,9 @@ class UnattendedUpgradesCache(apt.Cache):
                 % pkg.name)
         elif not any([o.trusted for o in better_version.origins]):
             return _("Package %s's origin is not trusted.") % pkg.name
+        elif deferred:
+            return (_("Package %s is kept back to be upgraded on the next "
+                      "shutdown.") % pkg.name)
         return (_("Package %s is kept back because a related package"
                   " is kept back or due to local apt_preferences(5).")
                 % pkg.name)
@@ -566,6 +590,119 @@ class UnattendedUpgradesCache(apt.Cache):
         apt.Cache.open(self, progress)
         # apply pinning generated from unattended-upgrades configuration
         self.apply_pinning(self.pinning_from_config())
+        # nothing is deferred without a run that keeps them back or
+        # updates the marker
+        if (self.deferred_versions is None
+                and (self.defer_install or self.deferred_marker)):
+            self.deferred_versions = self.find_deferred_versions()
+        self.deferred = self.pending_deferred_pkgs(
+            self.deferred_versions or {})
+        if self.deferred and self.defer_install and self.deferred_marker:
+            # already for the runs that return early, the end of the run
+            # writes the record and removes the marker when nothing is left
+            try:
+                os.makedirs(os.path.dirname(self.deferred_marker),
+                            exist_ok=True)
+                with open(self.deferred_marker, "w"):
+                    pass
+            except OSError as e:
+                logging.error("Could not update the deferred upgrades: %s", e)
+        self.keep_deferred_pkgs()
+
+    def clear(self) -> None:
+        apt.Cache.clear(self)
+        # the depcache init resets the candidates
+        self.keep_deferred_pkgs()
+
+    def find_deferred_versions(self) -> dict[str, str]:
+        """ Candidates of the installed packages that are marked to be
+            installed on shutdown
+        """
+        deferred = {}
+        policy = self._depcache.policy
+        records = apt_pkg.PackageRecords(self._cache)
+        for pkg in self._cache.packages:
+            installed = pkg.current_ver
+            if (installed is None
+                    or pkg.selected_state == apt_pkg.SELSTATE_HOLD):
+                continue
+            # the policy already knows the pins of the configuration
+            candidate = policy.get_candidate_ver(pkg)  # type: ignore
+            if candidate is None or candidate.id == installed.id:
+                continue
+            records.lookup(candidate.file_list[0])
+            section = apt_pkg.TagSection(records.record)
+            if section.get(DEFER_INSTALL_FIELD, "").lower() == "yes":
+                logging.debug("%s %s is deferred to shutdown",
+                              pkg.get_fullname(), candidate.ver_str)
+                deferred[pkg.get_fullname()] = candidate.ver_str
+        return deferred
+
+    def pending_deferred_pkgs(self, deferred_versions: dict[str, str]
+                              ) -> list[tuple[apt_pkg.Package,
+                                              apt_pkg.Version | None]]:
+        """ The deferred packages not upgraded or installed yet, with their
+            installed version
+        """
+        pending: list[tuple[apt_pkg.Package, apt_pkg.Version | None]] = []
+        for name, version in deferred_versions.items():
+            try:
+                pkg = self._cache[name]
+            except KeyError:
+                continue
+            installed = pkg.current_ver
+            if (installed is None
+                    or apt_pkg.version_compare(installed.ver_str,
+                                               version) < 0):
+                pending.append((pkg, installed))
+        return pending
+
+    def keep_deferred_pkgs(self) -> None:
+        if self.defer_install:
+            for pkg, installed in self.deferred:
+                # the new ones are kept back by sanity_problem()
+                if installed is not None:
+                    self._depcache.set_candidate_ver(pkg, installed)
+
+    def is_deferred(self, pkg: apt_pkg.Package) -> bool:
+        return any(p.id == pkg.id for p, _installed in self.deferred)
+
+    def update_deferred_marker(self) -> None:
+        if self.deferred_marker is None:
+            return
+        record = os.path.join(self.rootdir, DEFERRED_RECORD_FILE)
+        tried = os.path.join(self.rootdir, DEFERRED_TRIED_FILE)
+        try:
+            if self.deferred:
+                os.makedirs(os.path.dirname(self.deferred_marker),
+                            exist_ok=True)
+                with open(self.deferred_marker, "w"):
+                    pass
+                # only the regular runs know all the deferred packages, the
+                # shutdown run keeps their record
+                if self.defer_install:
+                    versions = self.deferred_versions or {}
+                    entries = []
+                    for pkg, installed in self.deferred:
+                        ver = (installed
+                               or self._depcache.get_candidate_ver(pkg))
+                        entries.append("%s %s %s\n" % (
+                            pkg.name, ver.arch if ver else pkg.architecture,
+                            versions[pkg.get_fullname()]))
+                    os.makedirs(os.path.dirname(record), exist_ok=True)
+                    with open(record, "w") as f:
+                        f.write("".join(sorted(entries)))
+                    flag_reboot_required(
+                        [pkg.name for pkg, _ in self.deferred])
+            else:
+                paths = [self.deferred_marker]
+                if self.defer_install:
+                    paths += [record, tried]
+                for path in paths:
+                    if os.path.exists(path):
+                        os.unlink(path)
+        except OSError as e:
+            logging.error("Could not update the deferred upgrades: %s", e)
 
     def adjust_candidate(self, pkg: apt.Package) -> bool:
         """ Adjust origin and return True if adjustment took place
@@ -910,6 +1047,43 @@ def fix_interrupted_dpkg(options: Options, install_on_shutdown: bool) -> None:
 
 def reboot_required() -> bool:
     return os.path.isfile(REBOOT_REQUIRED_FILE)
+
+
+def flag_reboot_required(pkgs: list[str]) -> None:
+    """ Ask for the reboot that installs the deferred upgrades, keeping the
+        other requests
+    """
+    if reboot_required():
+        if not os.path.exists(REBOOT_REQUIRED_PKGS_FILE):
+            # requested for other reasons, which only_tried_deferred_reboot()
+            # could not tell apart if the deferred packages were listed
+            return
+    else:
+        os.makedirs(os.path.dirname(REBOOT_REQUIRED_FILE), exist_ok=True)
+        with open(REBOOT_REQUIRED_FILE, "w") as f:
+            f.write("*** System restart required ***\n")
+    with open(REBOOT_REQUIRED_PKGS_FILE, "a+") as f:
+        f.seek(0)
+        listed = set(f.read().split())
+        for name in sorted(set(pkgs) - listed):
+            f.write(name + "\n")
+
+
+def only_tried_deferred_reboot(rootdir: str) -> bool:
+    """ True if the reboot is only requested for deferred upgrades that a
+        shutdown run already tried to install
+    """
+    try:
+        with open(os.path.join(rootdir, DEFERRED_RECORD_FILE)) as f:
+            record = f.read()
+        with open(os.path.join(rootdir, DEFERRED_TRIED_FILE)) as f:
+            tried = f.read()
+        with open(REBOOT_REQUIRED_PKGS_FILE) as f:
+            pkgs = set(f.read().split())
+    except FileNotFoundError:
+        return False
+    return (record == tried and bool(pkgs)
+            and pkgs <= {line.split()[0] for line in record.splitlines()})
 
 
 def signal_handler(signum: int, frame: object) -> None:
@@ -1612,13 +1786,28 @@ def sanity_problem(cache: UnattendedUpgradesCache,
                 return ("pkg %s is blacklisted or is not whitelisted"
                         % pkg.name)
             # check if the package is unsafe to upgrade unattended
+            record = pkg.candidate.record
             ignore_require_restart = apt_pkg.config.find_b(
                 "Unattended-Upgrade::IgnoreAppsRequireRestart", False)
-            upgrade_requires = pkg.candidate.record.get("Upgrade-Requires")
+            upgrade_requires = record.get("Upgrade-Requires")
             if pkg.marked_upgrade and ignore_require_restart is False \
                and upgrade_requires == "app-restart":
                 return ("pkg %s requires app-restart, it is not safe to "
                         "upgrade it unattended")
+            # a new package marked to be installed on shutdown, the ones
+            # already installed are kept by the cache
+            if (pkg.marked_install
+                    and DEFER_INSTALL_FIELD in record
+                    and record[DEFER_INSTALL_FIELD].lower() == "yes"
+                    and cache.deferred_versions is not None):
+                if pkg.fullname not in cache.deferred_versions:
+                    logging.info(_("Package %s is kept back to be installed "
+                                   "on the next shutdown."), pkg.name)
+                    cache.deferred_versions[pkg.fullname] = \
+                        pkg.candidate.version
+                    cache.deferred.append((pkg._pkg, None))
+                if cache.defer_install:
+                    return ("pkg %s is deferred to shutdown" % pkg.name)
     # check that the package we want to upgrade is in the change set
     if desired_pkg and desired_pkg not in changes:
         return ("pkg %s to be marked for upgrade/install is not marked "
@@ -2209,8 +2398,19 @@ def logged_in_users() -> tuple[collections.abc.Set[str], collections.abc.Set[str
     return allusers, sysusers
 
 
-def schedule_shutdown() -> None:
+def schedule_shutdown(rootdir: str = "/") -> None:
     """reboot at the specified time"""
+    if not apt_pkg.config.find_b(
+            "Unattended-Upgrade::InstallOnShutdown", False):
+        # Automatic-Reboot does not reboot again for the same deferred
+        # upgrades, even if the shutdown run does not start or install them
+        try:
+            shutil.copyfile(os.path.join(rootdir, DEFERRED_RECORD_FILE),
+                            os.path.join(rootdir, DEFERRED_TRIED_FILE))
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logging.error("Could not update the deferred upgrades: %s", e)
     when = apt_pkg.config.find(
         "Unattended-Upgrade::Automatic-Reboot-Time", "now")
     logging.warning("Found %s, rebooting" % REBOOT_REQUIRED_FILE)
@@ -2223,13 +2423,24 @@ def schedule_shutdown() -> None:
         logging.error("Failed to issue shutdown: %s", e)
 
 
-def reboot_if_requested_and_needed() -> None:
+def reboot_if_requested_and_needed(rootdir: str = "/") -> None:
     """auto-reboot (if required and the config for this is set)"""
     if not os.path.exists(REBOOT_REQUIRED_FILE):
         return
     if not apt_pkg.config.find_b(
             "Unattended-Upgrade::Automatic-Reboot", False):
         return
+    # with InstallOnShutdown nothing is deferred
+    if not apt_pkg.config.find_b(
+            "Unattended-Upgrade::InstallOnShutdown", False):
+        if "UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN" in os.environ:
+            # run for the deferred upgrades, already shutting down
+            return
+        if only_tried_deferred_reboot(rootdir):
+            logging.warning("Found %s, but not rebooting because the "
+                            "shutdown did not install the deferred upgrades"
+                            % REBOOT_REQUIRED_FILE)
+            return
     # see if we need to check for logged in users
     reboot_with_users = apt_pkg.config.find_b(
         "Unattended-Upgrade::Automatic-Reboot-WithUsers", True)
@@ -2237,7 +2448,7 @@ def reboot_if_requested_and_needed() -> None:
     # If we ignore logged in users for reboots, we can exit early after
     # scheduling a reboot
     if reboot_with_users:
-        schedule_shutdown()
+        schedule_shutdown(rootdir)
         return
 
     reboot_with_sysusers = apt_pkg.config.find_b(
@@ -2257,7 +2468,7 @@ def reboot_if_requested_and_needed() -> None:
     # whether system users block reboot
     if reboot_with_sysusers:
         if not real_users:
-            schedule_shutdown()
+            schedule_shutdown(rootdir)
         else:
             msg = gettext.ngettext(
                 "Found %s, but not rebooting because non-system user %s is logged in." % (  # noqa: E501
@@ -2269,7 +2480,7 @@ def reboot_if_requested_and_needed() -> None:
         return
 
     if not users:
-        schedule_shutdown()
+        schedule_shutdown(rootdir)
         return
 
     msg = gettext.ngettext(
@@ -2721,7 +2932,7 @@ def main(options: Options, rootdir: str = "/") -> int:
             write_stamp_file()
             if not options.dry_run:
                 # check if the user wants a reboot
-                reboot_if_requested_and_needed()
+                reboot_if_requested_and_needed(rootdir)
         os.close(shutdown_lock)
         if res.success:
             return 0
@@ -2838,9 +3049,23 @@ def run(options: Options,
         return UnattendedUpgradesResult(
             False, _("Lock could not be acquired"))
 
+    # the upgrades marked Defer-Install-To-Shutdown are only installed by
+    # unattended-upgrade-shutdown, the other runs download them; with
+    # InstallOnShutdown every upgrade is already installed on shutdown
+    deferral = not apt_pkg.config.find_b(
+        "Unattended-Upgrade::InstallOnShutdown", False)
+    defer_install = (
+        deferral
+        and "UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN" not in os.environ
+        and not options.download_only)
+    deferred_marker = (None if options.dry_run or not deferral
+                       else os.path.join(rootdir, DEFERRED_MARKER_FILE))
+
     # get a cache
     try:
-        cache = UnattendedUpgradesCache(rootdir=rootdir)
+        cache = UnattendedUpgradesCache(rootdir=rootdir,
+                                        defer_install=defer_install,
+                                        deferred_marker=deferred_marker)
     except SystemError as error:
         print(_("Apt returned an error, exiting"))
         print(_("error message: %s") % error)
@@ -2879,6 +3104,10 @@ def run(options: Options,
         pkgs = [pkg.name for pkg in pkgs_to_upgrade]
         logging.debug("pkgs that look like they should be upgraded: %s"
                       % "\n".join(pkgs))
+        if not greedy and not options.download_only:
+            # the checks found the new packages to install on shutdown, for
+            # the runs that return before the end
+            cache.update_deferred_marker()
 
     pkg_conffile_prompt = False
     fetcher: apt_pkg.Acquire | None = None
@@ -2975,6 +3204,8 @@ def run(options: Options,
     def nothing_to_do_result() -> UnattendedUpgradesResult:
         logging.info(_("No packages found that can be upgraded unattended "
                        "and no pending auto-removals"))
+        # the checks may have found new packages to install on shutdown
+        cache.update_deferred_marker()
         pkgs_kept_back = cache.find_kept_packages(options.dry_run)
         return UnattendedUpgradesResult(
             kernel_pkgs_remove_success and not pkg_conffile_prompt,
@@ -3029,6 +3260,7 @@ def run(options: Options,
             if greedy and pkgs_upgraded:
                 logging.info(_("Packages that were upgraded: %s"),
                              " ".join(sorted(pkgs_upgraded)))
+            cache.update_deferred_marker()
             return UnattendedUpgradesResult(
                 False, _("Upgrade was interrupted"),
                 pkgs=sorted(pkgs_upgraded),
@@ -3107,6 +3339,7 @@ def run(options: Options,
             and pkg_install_success):
         clean_downloaded_packages(fetcher)
 
+    cache.update_deferred_marker()
     pkgs_kept_back = cache.find_kept_packages(options.dry_run)
     return UnattendedUpgradesResult(
         successful_run, _("All upgrades installed"), pkgs,
