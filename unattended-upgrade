@@ -1796,8 +1796,8 @@ def sanity_problem(cache: UnattendedUpgradesCache,
                     and record[DEFER_INSTALL_FIELD].lower() == "yes"
                     and cache.deferred_versions is not None):
                 if pkg.fullname not in cache.deferred_versions:
-                    logging.debug("%s %s is deferred to shutdown",
-                                  pkg.fullname, pkg.candidate.version)
+                    logging.info(_("Package %s is kept back to be installed "
+                                   "on the next shutdown."), pkg.name)
                     cache.deferred_versions[pkg.fullname] = \
                         pkg.candidate.version
                     cache.deferred.append((pkg._pkg, None))

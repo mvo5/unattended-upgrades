@@ -175,6 +175,8 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
             with self.subTest(minimal_steps=minimal_steps):
                 log = self.run_uu(minimal_steps=minimal_steps)
                 self.assertNotIn("test-package-new_2.0", log)
+                self.assertIn("Package test-package-new is kept back to be "
+                              "installed on the next shutdown.", log)
                 self.assertIn("Package test-package is kept back because a "
                               "related package is kept back", log)
                 self.assertTrue(os.path.exists(self.marker))
