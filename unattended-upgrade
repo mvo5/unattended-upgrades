@@ -2383,8 +2383,19 @@ def logged_in_users() -> tuple[collections.abc.Set[str], collections.abc.Set[str
     return allusers, sysusers
 
 
-def schedule_shutdown() -> None:
+def schedule_shutdown(rootdir: str = "/") -> None:
     """reboot at the specified time"""
+    if not apt_pkg.config.find_b(
+            "Unattended-Upgrade::InstallOnShutdown", False):
+        # Automatic-Reboot does not reboot again for the same deferred
+        # upgrades, even if the shutdown run does not start or install them
+        try:
+            shutil.copyfile(os.path.join(rootdir, DEFERRED_RECORD_FILE),
+                            os.path.join(rootdir, DEFERRED_TRIED_FILE))
+        except FileNotFoundError:
+            pass
+        except OSError as e:
+            logging.error("Could not update the deferred upgrades: %s", e)
     when = apt_pkg.config.find(
         "Unattended-Upgrade::Automatic-Reboot-Time", "now")
     logging.warning("Found %s, rebooting" % REBOOT_REQUIRED_FILE)
@@ -2422,7 +2433,7 @@ def reboot_if_requested_and_needed(rootdir: str = "/") -> None:
     # If we ignore logged in users for reboots, we can exit early after
     # scheduling a reboot
     if reboot_with_users:
-        schedule_shutdown()
+        schedule_shutdown(rootdir)
         return
 
     reboot_with_sysusers = apt_pkg.config.find_b(
@@ -2442,7 +2453,7 @@ def reboot_if_requested_and_needed(rootdir: str = "/") -> None:
     # whether system users block reboot
     if reboot_with_sysusers:
         if not real_users:
-            schedule_shutdown()
+            schedule_shutdown(rootdir)
         else:
             msg = gettext.ngettext(
                 "Found %s, but not rebooting because non-system user %s is logged in." % (  # noqa: E501
@@ -2454,7 +2465,7 @@ def reboot_if_requested_and_needed(rootdir: str = "/") -> None:
         return
 
     if not users:
-        schedule_shutdown()
+        schedule_shutdown(rootdir)
         return
 
     msg = gettext.ngettext(
@@ -2870,20 +2881,6 @@ def main(options: Options, rootdir: str = "/") -> int:
     if not os.path.exists(logfile_dpkg):
         with open(logfile_dpkg, 'w'):
             pass
-
-    if ("UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN" in os.environ
-            and not options.dry_run
-            and not apt_pkg.config.find_b(
-                "Unattended-Upgrade::InstallOnShutdown", False)):
-        # Automatic-Reboot does not reboot again for the deferred upgrades
-        # that this shutdown tries, even if it stops before installing them
-        try:
-            shutil.copyfile(os.path.join(rootdir, DEFERRED_RECORD_FILE),
-                            os.path.join(rootdir, DEFERRED_TRIED_FILE))
-        except FileNotFoundError:
-            pass
-        except OSError as e:
-            logging.error("Could not update the deferred upgrades: %s", e)
 
     # lock for the shutdown check
     shutdown_lock = apt_pkg.get_lock(LOCK_FILE)

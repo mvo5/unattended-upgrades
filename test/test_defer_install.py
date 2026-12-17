@@ -222,7 +222,6 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
         # the shutdown run installs them, the next run drops the record
         os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"] = "1"
         self.run_uu()
-        self.assertTrue(os.path.exists(self.tried))
         del os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"]
         self.run_uu()
         self.assertFalse(os.path.exists(self.record))
@@ -240,31 +239,60 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
         with open(self.record) as fp:
             self.assertEqual(fp.read(), "test-package-new all 2.0\n")
 
-    def test_no_reboot_loop_after_failed_shutdown(self):
+    def test_one_automatic_reboot_per_deferred_version(self):
         with open(self.apt_conf, "a") as fp:
             fp.write('Unattended-Upgrade::Automatic-Reboot "true";\n')
         self.addCleanup(apt.apt_pkg.config.clear,
                         "Unattended-Upgrade::Automatic-Reboot")
-        with patch.object(unattended_upgrade,
-                          "schedule_shutdown") as reboot:
-            self.run_uu()
-            reboot.assert_called_once()
-            # the shutdown run stops before opening the cache
+
+        def reboot():
+            # /run is cleared, unattended-upgrade-shutdown does not run
+            for path in (self.marker, unattended_upgrade.REBOOT_REQUIRED_FILE,
+                         unattended_upgrade.REBOOT_REQUIRED_PKGS_FILE):
+                if os.path.exists(path):
+                    os.unlink(path)
+
+        check_output = unattended_upgrade.subprocess.check_output
+
+        def fake_shutdown(cmd, *args, **kwargs):
+            if cmd[0] == "/sbin/shutdown":
+                return b""
+            return check_output(cmd, *args, **kwargs)
+
+        with patch.object(unattended_upgrade.subprocess, "check_output",
+                          side_effect=fake_shutdown) as call:
+            def reboots():
+                return [c for c in call.call_args_list
+                        if c.args[0][0] == "/sbin/shutdown"]
+
+            for day in range(3):
+                log = self.run_uu()
+                self.assertEqual(len(reboots()), 1, day)
+                reboot()
+            self.assertIn("not rebooting because the shutdown did not "
+                          "install the deferred upgrades", log)
+            # a shutdown run that stops before opening the cache
             os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"] = "1"
             with patch.object(unattended_upgrade.apt_pkg, "pkgsystem_lock",
                               side_effect=SystemError):
                 self.run_uu()
             self.assertEqual(self.ret, 1)
             del os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"]
-            reboot.reset_mock()
-            log = self.run_uu()
-            reboot.assert_not_called()
-            self.assertIn("not rebooting because the shutdown did not "
-                          "install the deferred upgrades", log)
+            self.run_uu()
+            self.assertEqual(len(reboots()), 1)
             # another reboot request that does not list its packages
             os.unlink(unattended_upgrade.REBOOT_REQUIRED_PKGS_FILE)
             self.run_uu()
-            reboot.assert_called_once()
+            self.assertEqual(len(reboots()), 2)
+            reboot()
+            # a newer deferred version
+            self.set_archive([
+                ("test-package", "2.0", "Depends: test-package-dependency "
+                                        "(>= 2.0)"),
+                ("test-package-dependency", "3.0", DEFERRED),
+                ("test-package-other", "2.0", "")])
+            self.run_uu()
+            self.assertEqual(len(reboots()), 3)
 
     def test_downloaded_by_download_only(self):
         log = self.run_uu(minimal_steps=False, download_only=True)

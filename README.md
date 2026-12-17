@@ -299,10 +299,10 @@ Supported Options Reference
  `/var/run/unattended-upgrades-apply-on-shutdown` exists and the log
  reports them as kept back to be upgraded on the next shutdown. They are
  also added to `/var/run/reboot-required`, so the reboot notifications
- and `Automatic-Reboot` apply to them; if a shutdown did not install them,
- `Automatic-Reboot` does not reboot again for the same versions. When this
- option is true the field changes nothing, every upgrade is already
- installed on shutdown.
+ and `Automatic-Reboot` apply to them, but `Automatic-Reboot` reboots only
+ once for the same versions, even if the shutdown did not install them.
+ When this option is true the field changes nothing, every upgrade is
+ already installed on shutdown.
 
 * `Unattended-Upgrade::MinBatteryLevel` - percentage or "ac-only" (default:"40")
  
