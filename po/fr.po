@@ -9,7 +9,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: unattended-upgrades 1.10\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2015-07-02 12:27+0200\n"
+"POT-Creation-Date: 2026-12-10 14:56+0000\n"
 "PO-Revision-Date: 2021-06-08 17:19+0100\n"
 "Last-Translator: Jean-Pierre Giraud <jean-pierregiraud@neuf.fr>\n"
 "Language-Team: French <debian-l10n-french@lists.debian.org>\n"
@@ -20,19 +20,139 @@ msgstr ""
 "Plural-Forms: nplurals=2; plural=(n > 1);\n"
 "X-Generator: Lokalize 2.0\n"
 
-#: ../unattended-upgrade:203 ../unattended-upgrade:746
-#: ../unattended-upgrade:1535
-#, python-format
+#: ../unattended-upgrade:385
+#, c-format
+msgid "Allowed origins are: %s"
+msgstr "Les origines permises sont : %s"
+
+#: ../unattended-upgrade:390
+#, c-format
+msgid "Initial blacklist: %s"
+msgstr "Liste noire initiale : %s"
+
+#: ../unattended-upgrade:397
+#, c-format
+msgid "Initial whitelist (strict): %s"
+msgstr "Liste blanche initiale (stricte) : %s"
+
+#: ../unattended-upgrade:400
+#, c-format
+msgid "Initial whitelist (not strict): %s"
+msgstr "Liste blanche initiale (non stricte) : %s"
+
+#: ../unattended-upgrade:447
+msgid "The list of kept packages can't be calculated in dry-run mode."
+msgstr ""
+"La liste des paquets conservés ne peut pas être calculée en mode simulation."
+
+#: ../unattended-upgrade:469
+#, c-format
+msgid "Package %s is marked to be held back."
+msgstr "Le paquet %s est marqué comme devant être retenu."
+
+#: ../unattended-upgrade:471
+#, c-format
+msgid "Package %s is blacklisted."
+msgstr "Le paquet %s est sur la liste noire."
+
+#: ../unattended-upgrade:475
+#, c-format
+msgid "Package %s is not on the strict whitelist."
+msgstr "Le paquet %s n'est pas sur la liste blanche stricte."
+
+#: ../unattended-upgrade:478
+#, c-format
+msgid ""
+"Package %s is not whitelisted and it is not a dependency of a whitelisted "
+"package."
+msgstr ""
+"Le paquet %s n'est pas sur la liste blanche et n'est pas une dépendance d'un "
+"paquet de la liste blanche."
+
+#: ../unattended-upgrade:482
+#, c-format
+msgid "Package %s's origin is not trusted."
+msgstr "L'origine du paquet %s n'est pas de confiance."
+
+#: ../unattended-upgrade:483
+#, c-format
+msgid ""
+"Package %s is kept back because a related package is kept back or due to "
+"local apt_preferences(5)."
+msgstr ""
+"Le paquet %s est conservé dans sa version actuelle parce qu'un paquet "
+"associé l'est aussi ou en raison des réglages locaux d'apt_preferences(5)."
+
+#: ../unattended-upgrade:600 ../unattended-upgrade:1373
+#: ../unattended-upgrade:2316
+#, c-format
 msgid "package %s upgradable but fails to be marked for upgrade (%s)"
 msgstr ""
 "Le paquet %s peut être mis à niveau mais échoue à être marqué comme tel (%s)"
 
-#: ../unattended-upgrade:301
-#, python-format
+#: ../unattended-upgrade:699
+#, c-format
 msgid "Progress: %s %% (%s)"
 msgstr "Progression : %s %% (%s)"
 
-#: ../unattended-upgrade:541
+#: ../unattended-upgrade:894 ../unattended-upgrade:895
+msgid "Unclean dpkg state detected, trying to correct"
+msgstr "Détection d'un état de dpkg impropre, tentative de correction"
+
+#: ../unattended-upgrade:908
+#, c-format
+msgid ""
+"dpkg --configure -a output:\n"
+"%s"
+msgstr ""
+"sortie de « dpkg --configure -a » :\n"
+"%s"
+
+#: ../unattended-upgrade:943
+msgid ""
+"Checking if connection is metered is skipped. Please install python3-gi "
+"package to detect metered connections and skip downloading updates."
+msgstr ""
+"La vérification de la limitation de connexion est ignorée. Veuillez "
+"installer le paquet python3-gi pour la détection des connexions limitées et "
+"ignorer le téléchargement des mises à jour."
+
+#: ../unattended-upgrade:966
+#, c-format
+msgid ""
+"Checking if connection is metered is skipped because NetworkManager could "
+"not be queried: %s"
+msgstr ""
+"La vérification de la limitation de connexion est ignorée, car "
+"NetworkManager n'a pas pu être interrogé : %s"
+
+#: ../unattended-upgrade:1019
+msgid "Both MinBatteryLevel and OnlyOnACPower are set, ignoring OnlyOnACPower"
+msgstr ""
+"MinBatteryLevel et OnlyOnACPower sont tous deux définis, OnlyOnACPower est "
+"ignoré"
+
+#: ../unattended-upgrade:1028
+#, c-format
+msgid "Invalid MinBatteryLevel \"%s\", upgrading only on AC power"
+msgstr ""
+"MinBatteryLevel « %s » non valable, mise à niveau uniquement sur secteur"
+
+#: ../unattended-upgrade:1042
+msgid "Battery charge level could not be read"
+msgstr "Le niveau de charge de la batterie n'a pas pu être lu"
+
+#: ../unattended-upgrade:1046
+#, c-format
+msgid "Battery charge is %d%%, below %d%%"
+msgstr "La charge de la batterie est de %d%%, inférieure à %d%%"
+
+#: ../unattended-upgrade:1049
+#, c-format
+msgid "On battery power, charge is %d%%, at least %d%%"
+msgstr "Alimentation par batterie, la charge est de %d%%, au moins %d%%"
+
+#: ../unattended-upgrade:1071
 msgid ""
 "Checking if system is running on battery is skipped. Please install "
 "powermgmt-base package to check power status and skip installing updates "
@@ -43,52 +163,57 @@ msgstr ""
 "ignorer l'installation des mises à jour lorsque le système fonctionne sur "
 "batterie."
 
-#: ../unattended-upgrade:549
+#: ../unattended-upgrade:1077
 msgid "System is on metered connection, stopping"
 msgstr "Le système a une connexion limitée, arrêt."
 
-#: ../unattended-upgrade:552
-msgid ""
-"Checking if connection is metered is skipped. Please install python3-gi "
-"package to detect metered connections and skip downloading updates."
-msgstr ""
-"La vérification de la limitation de connexion est ignorée. Veuillez "
-"installer le paquet python3-gi pour la détection des connexions limitées et "
-"ignorer le téléchargement des mises à jour."
-
-#: ../unattended-upgrade:600 ../unattended-upgrade:617
-#, python-format
+#: ../unattended-upgrade:1179 ../unattended-upgrade:1195
+#, c-format
 msgid "Unable to parse %s."
 msgstr "Impossible d'analyser %s."
 
-#: ../unattended-upgrade:701 ../unattended-upgrade:789
-#: ../unattended-upgrade:2230 ../unattended-upgrade-shutdown:111
+#: ../unattended-upgrade:1278 ../unattended-upgrade:1453
+#: ../unattended-upgrade:3112 ../unattended-upgrade-shutdown:115
 msgid "All upgrades installed"
 msgstr "Toutes les mises à niveau ont été installées"
 
-#: ../unattended-upgrade:703 ../unattended-upgrade:781
+#: ../unattended-upgrade:1280 ../unattended-upgrade:1435
 msgid "Installing the upgrades failed!"
 msgstr "Échec de l'installation des mises à niveau !"
 
-#: ../unattended-upgrade:704 ../unattended-upgrade:782
-#: ../unattended-upgrade:1056 ../unattended-upgrade:1058
-#: ../unattended-upgrade:1933 ../unattended-upgrade:1935
-#, python-format
+#: ../unattended-upgrade:1281 ../unattended-upgrade:1436
+#: ../unattended-upgrade:1763 ../unattended-upgrade:1765
+#: ../unattended-upgrade:2846 ../unattended-upgrade:2848
+#, c-format
 msgid "error message: %s"
 msgstr "Message d'erreur : %s"
 
-#: ../unattended-upgrade:705 ../unattended-upgrade:783
-#, python-format
+#: ../unattended-upgrade:1282 ../unattended-upgrade:1437
+#, c-format
 msgid "dpkg returned a error! See %s for details"
 msgstr "dpkg a renvoyé une erreur ! Voir %s pour plus de détails"
 
-#: ../unattended-upgrade:1055 ../unattended-upgrade:1057
-#: ../unattended-upgrade:1932 ../unattended-upgrade:1934
-#: ../unattended-upgrade:1937
+#: ../unattended-upgrade:1315 ../unattended-upgrade:1317
+#, c-format
+msgid "Package %s has conffile prompt and needs to be upgraded manually"
+msgstr ""
+"Le paquet %s propose une invite de fichier de configuration et nécessite une "
+"mise à niveau manuelle"
+
+#: ../unattended-upgrade:1395 ../unattended-upgrade:1396
+#: ../unattended-upgrade:2900 ../unattended-upgrade:2901
+#: ../unattended-upgrade:2903
+#, c-format
+msgid "Fetching the archives failed: %s"
+msgstr "Échec de la récupération des archives : %s"
+
+#: ../unattended-upgrade:1762 ../unattended-upgrade:1764
+#: ../unattended-upgrade:2845 ../unattended-upgrade:2847
+#: ../unattended-upgrade:2850
 msgid "Apt returned an error, exiting"
 msgstr "Apt a renvoyé une erreur, arrêt"
 
-#: ../unattended-upgrade:1234
+#: ../unattended-upgrade:1967
 msgid ""
 "No /usr/bin/mail or /usr/sbin/sendmail, can not send mail. You probably want "
 "to install the mailx package."
@@ -96,28 +221,27 @@ msgstr ""
 "L'exécutable /usr/bin/mail ou /usr/sbin/sendmail ne peut pas envoyer de "
 "courriel. Vous voulez probablement installer le paquet « mailx »."
 
-#: ../unattended-upgrade:1248
+#: ../unattended-upgrade:1990
 msgid "[reboot required]"
 msgstr "[Redémarrage requis]"
 
-#: ../unattended-upgrade:1250
+#: ../unattended-upgrade:1992
 msgid "[package on hold]"
 msgstr "[Paquet bloqué]"
 
-#: ../unattended-upgrade:1254
-#, python-brace-format
+#: ../unattended-upgrade:1996
 msgid ""
 "{hold_flag}{reboot_flag} unattended-upgrades result for {machine}: {result}"
 msgstr ""
 "Résultat {hold_flag}{reboot_flag} d'unattended-upgrades pour {machine} : "
 "{result}"
 
-#: ../unattended-upgrade:1258
-#, python-format
+#: ../unattended-upgrade:2000
+#, c-format
 msgid "Unattended upgrade result: %s"
 msgstr "Résultat de la mise à niveau automatique : %s"
 
-#: ../unattended-upgrade:1262
+#: ../unattended-upgrade:2004
 msgid ""
 "Warning: A reboot is required to complete this upgrade, or a previous one.\n"
 "\n"
@@ -126,50 +250,70 @@ msgstr ""
 "ou une précédente.\n"
 "\n"
 
-#: ../unattended-upgrade:1266
+#: ../unattended-upgrade:2013
+msgid "The following packages require a reboot:\n"
+msgstr "Les paquets suivants nécessitent un redémarrage :\n"
+
+#: ../unattended-upgrade:2018
 msgid "Packages that were upgraded:\n"
 msgstr "Paquets mis à niveau :\n"
 
-#: ../unattended-upgrade:1268
+#: ../unattended-upgrade:2020
 msgid "Packages that attempted to upgrade:\n"
 msgstr "Essai de mise à niveau des paquets :\n"
 
-#: ../unattended-upgrade:1272
+#: ../unattended-upgrade:2024
 msgid "Packages with upgradable origin but kept back:\n"
 msgstr ""
 "Paquets susceptibles d'être mis à niveau mais maintenus dans leur état "
 "actuel :\n"
 
-#: ../unattended-upgrade:1279
+#: ../unattended-upgrade:2031
 msgid "Packages that were auto-removed:\n"
 msgstr "Paquets supprimés automatiquement :\n"
 
-#: ../unattended-upgrade:1283
+#: ../unattended-upgrade:2035
 msgid "Packages that were kept from being auto-removed:\n"
 msgstr "Paquets qui ont été empêchés d'être supprimés automatiquement :\n"
 
-#: ../unattended-upgrade:1287
+#: ../unattended-upgrade:2039
 msgid "Package installation log:"
 msgstr "Journal d'installation des paquets :"
 
-#: ../unattended-upgrade:1290
+#: ../unattended-upgrade:2042
 msgid "Unattended-upgrades log:\n"
 msgstr "Journal de unattended-upgrades :\n"
 
-#: ../unattended-upgrade:1317
-#, python-format
+#: ../unattended-upgrade:2073
+#, c-format
 msgid "Writing dpkg log to %s"
 msgstr "Écriture du journal de dpkg dans %s"
 
-#: ../unattended-upgrade:1469
-#, python-format
+#: ../unattended-upgrade:2263
+#, c-format
+msgid "Found %s, but not rebooting because non-system user %s is logged in."
+msgid_plural ""
+"Found %s, but not rebooting because non-system user %s are logged in."
+msgstr[0] ""
+"Trouvé %s, mais ne redémarre pas car l'utilisateur non système %s est "
+"connecté."
+msgstr[1] ""
+"Trouvé %s, mais ne redémarre pas car les utilisateurs non système %s sont "
+"connectés."
+
+#: ../unattended-upgrade:2276
+#, c-format
 msgid "Found %s, but not rebooting because %s is logged in."
 msgid_plural "Found %s, but not rebooting because %s are logged in."
 msgstr[0] "Trouvé %s, mais ne redémarre pas car %s est connecté."
 msgstr[1] "Trouvé %s, mais ne redémarre pas car %s sont connectés."
 
-#: ../unattended-upgrade:1624
-#, python-format
+#: ../unattended-upgrade:2339 ../unattended-upgrade:2366
+msgid "SIGNAL received, stopping package check"
+msgstr "SIGNAL reçu, arrêt de la vérification des paquets"
+
+#: ../unattended-upgrade:2437
+#, c-format
 msgid ""
 "Keeping the following auto-removable package(s) because they include %s "
 "which is set to be kept unmodified: %s"
@@ -177,8 +321,8 @@ msgstr ""
 "Conserver le ou les paquets suivants, marqués à supprimer automatiquement, "
 "parce qu'ils incluent %s qui est réglé pour rester non modifié : %s"
 
-#: ../unattended-upgrade:1631
-#, python-format
+#: ../unattended-upgrade:2444
+#, c-format
 msgid ""
 "Keeping auto-removable %s package(s) because it would also remove the "
 "following packages which should be kept in this step: %s"
@@ -187,18 +331,18 @@ msgstr ""
 "que cela enlèverait aussi les paquets qui devraient être gardés à cette "
 "étape : %s"
 
-#: ../unattended-upgrade:1637
-#, python-format
+#: ../unattended-upgrade:2450
+#, c-format
 msgid ""
 "Keeping %s auto-removable package(s) because it would also remove the "
 "following packages which should be kept in this step: %s"
 msgstr ""
-"Conserver le ou les paquets %s, marqués à supprimer automatiquement, parce "
-"que cela enlèverait aussi les paquets qui devraient être gardés à cette "
-"étape : %s"
+"Conserver %s paquet(s) marqué(s) à supprimer automatiquement, parce que cela "
+"enlèverait aussi les paquets suivants qui devraient être gardés à cette "
+"étape : %s"
 
-#: ../unattended-upgrade:1647
-#, python-format
+#: ../unattended-upgrade:2460
+#, c-format
 msgid ""
 "Keeping the following auto-removable package(s) because they include %s "
 "which package is related to the running kernel: %s"
@@ -207,189 +351,165 @@ msgstr ""
 "parce qu'ils incluent le paquet %s qui est lié au noyau en cours "
 "d'exécution : %s"
 
-#: ../unattended-upgrade:1710
-#, python-format
+#: ../unattended-upgrade:2543
+#, c-format
 msgid "Packages that were successfully auto-removed: %s"
 msgstr "Ces paquets ont été supprimés automatiquement correctement : %s"
 
-#: ../unattended-upgrade:1712
-#, python-format
-msgid "Packages that are kept back: %s"
-msgstr "Paquets qui sont conservés : %s"
+#: ../unattended-upgrade:2545
+#, c-format
+msgid "Packages that were kept from being auto-removed: %s"
+msgstr "Paquets qui ont été empêchés d'être supprimés automatiquement : %s"
 
-#: ../unattended-upgrade:1716
+#: ../unattended-upgrade:2549
 msgid "Auto-removing the packages failed!"
 msgstr "La suppression automatique des paquets a échoué !"
 
-#: ../unattended-upgrade:1717
-#, python-format
+#: ../unattended-upgrade:2550
+#, c-format
 msgid "Error message: %s"
 msgstr "Message d'erreur : %s"
 
-#: ../unattended-upgrade:1718
-#, python-format
+#: ../unattended-upgrade:2551
+#, c-format
 msgid "dpkg returned an error! See %s for details"
 msgstr "dpkg a renvoyé une erreur ! Voir %s pour plus de détails"
 
-#: ../unattended-upgrade:1808 ../unattended-upgrade:2011
-#: ../unattended-upgrade:2012
-#, python-format
+#: ../unattended-upgrade:2613
+#, c-format
+msgid "Could not read %s: %s"
+msgstr "Impossible de lire %s : %s"
+
+#: ../unattended-upgrade:2636
+#, c-format
+msgid "Could not save the list of kept back packages already mailed to %s: %s"
+msgstr ""
+"Impossible d'enregistrer dans %s la liste des paquets conservés déjà envoyée "
+"par courriel : %s"
+
+#: ../unattended-upgrade:2650
+#, c-format
+msgid "Could not open %s for saving list of packages kept back."
+msgstr ""
+"Impossible d'ouvrir %s pour enregistrer la liste des paquets conservés."
+
+#: ../unattended-upgrade:2733
+#, c-format
 msgid "An error occurred: %s"
 msgstr "Une erreur s'est produite : %s"
 
-#: ../unattended-upgrade:1812
+#: ../unattended-upgrade:2737
 msgid "An error occurred"
 msgstr "Une erreur s'est produite"
 
-#: ../unattended-upgrade:1862 ../unattended-upgrade:1866
-#, python-format
+#: ../unattended-upgrade:2794 ../unattended-upgrade:2798
+#, c-format
 msgid "Not running on this development release before %s"
 msgstr "Ne fonctionne pas dans cette version de développement avant %s"
 
-#: ../unattended-upgrade:1875 ../unattended-upgrade:1876
+#: ../unattended-upgrade:2809 ../unattended-upgrade:2810
 msgid "Not running on the development release."
 msgstr "Ne fonctionne pas dans la version de développement."
 
-#: ../unattended-upgrade:1883
-#, python-format
-msgid "Initial blacklist: %s"
-msgstr "Liste noire initiale : %s"
-
-#: ../unattended-upgrade:1888
-#, python-format
-msgid "Initial whitelist: %s"
-msgstr "Liste blanche initiale : %s"
-
-#: ../unattended-upgrade:1891
+#: ../unattended-upgrade:2813
 msgid "Starting unattended upgrades script"
 msgstr "Démarrage du script de mise à niveau automatique"
 
-#: ../unattended-upgrade:1894
-#, python-format
-msgid "Allowed origins are: %s"
-msgstr "Les origines permises sont : %s"
-
-#: ../unattended-upgrade:1900
+#: ../unattended-upgrade:2835
 msgid "Lock could not be acquired (another package manager running?)"
 msgstr ""
 "Verrouillage impossible (y a-t-il un autre gestionnaire de paquets en cours "
 "d'exécution ?)"
 
-#: ../unattended-upgrade:1902
+#: ../unattended-upgrade:2837
 msgid "Cache lock can not be acquired, exiting"
 msgstr "Le verrouillage du cache est impossible, abandon"
 
-#: ../unattended-upgrade:1904
+#: ../unattended-upgrade:2839
 msgid "Lock could not be acquired"
 msgstr "Le verrouillage du cache est impossible"
 
-#: ../unattended-upgrade:1913 ../unattended-upgrade:1914
-msgid "Unclean dpkg state detected, trying to correct"
-msgstr "Détection d'un état de dpkg impropre, tentative de correction"
-
-#: ../unattended-upgrade:1925
-#, python-format
-msgid ""
-"dpkg --configure -a output:\n"
-"%s"
-msgstr ""
-"sortie de « dpkg --configure -a » :\n"
-"%s"
-
-#: ../unattended-upgrade:1940 ../unattended-upgrade:1941
-#: ../unattended-upgrade:1943 ../unattended-upgrade:2179
-#: ../unattended-upgrade:2180 ../unattended-upgrade:2182
+#: ../unattended-upgrade:2853 ../unattended-upgrade:2854
+#: ../unattended-upgrade:2856 ../unattended-upgrade:3057
+#: ../unattended-upgrade:3058 ../unattended-upgrade:3060
 msgid "Cache has broken packages, exiting"
 msgstr "Le cache contient des paquets cassés, abandon"
 
-#: ../unattended-upgrade:1987
+#: ../unattended-upgrade:2894 ../unattended-upgrade:3033
 msgid "Upgrade was interrupted"
 msgstr "La mise à niveau a été interrompue"
 
-#: ../unattended-upgrade:1991
-#, python-format
-msgid "GetArchives() failed: %s"
-msgstr "Échec de GetArchives() : %s"
-
-#: ../unattended-upgrade:2014 ../unattended-upgrade:2016
-#: ../unattended-upgrade:2019
-#, python-format
-msgid "The URI %s failed to download, aborting"
-msgstr "Échec du téléchargement de l'URI %s, abandon"
-
-#: ../unattended-upgrade:2022 ../unattended-upgrade:2027
-#, python-format
-msgid "Download finished, but file %s not there?!?"
-msgstr "Téléchargement terminé mais le fichier %s est absent !"
-
-#: ../unattended-upgrade:2047 ../unattended-upgrade:2051
-#, python-format
-msgid "Package %s has conffile prompt and needs to be upgraded manually"
-msgstr ""
-"Le paquet %s propose une invite de fichier de configuration et nécessite une "
-"mise à niveau manuelle"
-
-#: ../unattended-upgrade:2082
-#, python-format
+#: ../unattended-upgrade:2931
+#, c-format
 msgid "package %s not upgraded"
 msgstr "Le paquet %s n'a pas été mis à niveau"
 
-#: ../unattended-upgrade:2112
-#, python-format
+#: ../unattended-upgrade:2958
+#, c-format
 msgid "Removing unused kernel packages: %s"
 msgstr "Suppression des paquets du noyau non utilisés :%s"
 
-#: ../unattended-upgrade:2133 ../unattended-upgrade:2137
+#: ../unattended-upgrade:2976 ../unattended-upgrade:2981
 msgid ""
 "No packages found that can be upgraded unattended and no pending auto-"
 "removals"
 msgstr ""
 "Aucun paquet à mettre à niveau automatiquement ni à supprimer automatiquement"
 
-#: ../unattended-upgrade:2160
-#, python-format
+#: ../unattended-upgrade:3011
+#, c-format
+msgid "Packages that may be upgraded: %s"
+msgstr "Paquets susceptibles d'être mis à niveau : %s"
+
+#: ../unattended-upgrade:3013
+#, c-format
 msgid "Packages that will be upgraded: %s"
 msgstr "Paquets mis à niveau : %s"
 
-#: ../unattended-upgrade:2270
+#: ../unattended-upgrade:3030 ../unattended-upgrade:3045
+#, c-format
+msgid "Packages that were upgraded: %s"
+msgstr "Paquets mis à niveau : %s"
+
+#: ../unattended-upgrade:3152
 msgid "print debug messages"
 msgstr "Afficher les messages de débogage"
 
-#: ../unattended-upgrade:2273
+#: ../unattended-upgrade:3155
 msgid "make apt/libapt print verbose debug messages"
 msgstr "Afficher les messages de débogage de apt/libapt"
 
-#: ../unattended-upgrade:2278
+#: ../unattended-upgrade:3160
 msgid "print info messages"
 msgstr "Afficher les messages d'information"
 
-#: ../unattended-upgrade:2281
+#: ../unattended-upgrade:3163
 msgid "Simulation, download but do not install"
 msgstr "Simulation, télécharger mais ne pas installer"
 
-#: ../unattended-upgrade:2284
+#: ../unattended-upgrade:3166
 msgid "Only download, do not even try to install."
 msgstr "Téléchargement seulement, ne même pas essayer d'installer."
 
-#: ../unattended-upgrade:2287
+#: ../unattended-upgrade:3169
 msgid ""
 "Upgrade in minimal steps (and allow interrupting with SIGTERM) (default)"
 msgstr ""
 "Mise à niveau par étapes minimales (et interruption avec SIGTERM autorisée)"
 "(par défaut)"
 
-#: ../unattended-upgrade:2292
-msgid "Upgrade in minimal steps (and allow interrupting with SIGTERM"
+#: ../unattended-upgrade:3174
+msgid "Upgrade all packages together instead of in smaller sets"
 msgstr ""
-"Mise à niveau par étapes minimales (et interruption avec SIGTERM autorisée)"
+"Mettre à niveau tous les paquets ensemble plutôt que par petits groupes"
 
-#: ../unattended-upgrade:2301
+#: ../unattended-upgrade:3183
 msgid "You need to be root to run this application"
 msgstr ""
 "Vous devez posséder les privilèges du superutilisateur pour exécuter cette "
 "application"
 
-#: ../unattended-upgrade-shutdown:86
+#: ../unattended-upgrade-shutdown:90
 msgid ""
 "Unattended-upgrade in progress during shutdown, please don't turn off the "
 "computer"
@@ -397,7 +517,7 @@ msgstr ""
 "Unattended-upgrade en cours durant l'extinction, merci de ne pas éteindre "
 "l'ordinateur."
 
-#: ../unattended-upgrade-shutdown:114
+#: ../unattended-upgrade-shutdown:118
 msgid ""
 "Unattended-upgrades stopped. There may be upgrades left to be installed in "
 "the next run."
@@ -405,19 +525,13 @@ msgstr ""
 "Unattended-upgrades est arrêté. Il peut rester des mises à niveau à "
 "installer lors de la prochaine exécution."
 
-#: ../unattended-upgrade-shutdown:167
-msgid "Stop ongoing upgrades or perform upgrades before shutdown"
-msgstr ""
-"Arrêter les mises à niveau en cours ou réaliser les mises à niveau avant "
-"l'extinction."
-
-#: ../unattended-upgrade-shutdown:206 ../unattended-upgrade-shutdown:263
+#: ../unattended-upgrade-shutdown:212 ../unattended-upgrade-shutdown:273
 msgid "Unable to monitor PrepareForShutdown() signal, polling instead."
 msgstr ""
 "Surveillance du signal PrepareForShutdown() impossible, attente active "
 "activée à la place."
 
-#: ../unattended-upgrade-shutdown:209
+#: ../unattended-upgrade-shutdown:215
 msgid ""
 "To enable monitoring the PrepareForShutdown() signal instead of polling "
 "please install the python3-gi package"
@@ -425,34 +539,56 @@ msgstr ""
 "Pour activer la surveillance du signal PrepareForShutdown() à la place de "
 "l'attente active, veuillez installer le paquet python3-gi."
 
-#: ../unattended-upgrade-shutdown:266
+#: ../unattended-upgrade-shutdown:276
 msgid "Maybe systemd-logind service is not running."
 msgstr "Le service systemd-logind n'est peut-être pas en cours d'exécution."
 
-#: ../unattended-upgrade-shutdown:289
+#: ../unattended-upgrade-shutdown:299
 msgid "Apt returned an error thus shutdown mode is disabled"
 msgstr ""
 "Apt a renvoyé une erreur, par conséquent le mode extinction est désactivé."
 
-#: ../unattended-upgrade-shutdown:291 ../unattended-upgrade-shutdown:372
-#, python-format
+#: ../unattended-upgrade-shutdown:301 ../unattended-upgrade-shutdown:382
+#, c-format
 msgid "error message: '%s'"
 msgstr "Message d'erreur : %s"
 
-#: ../unattended-upgrade-shutdown:307
+#: ../unattended-upgrade-shutdown:317
 msgid "Running unattended-upgrades in shutdown mode"
 msgstr "Exécution d'unattended-upgrades lors de l'extinction"
 
-#: ../unattended-upgrade-shutdown:328
-#, python-format
+#: ../unattended-upgrade-shutdown:338
+#, c-format
 msgid "Giving up on lockfile after %s minutes of delay"
 msgstr "Renonciation sur un fichier verrou après un délai de %s minutes."
 
-#: ../unattended-upgrade-shutdown:370
+#: ../unattended-upgrade-shutdown:380
 msgid "Apt returned an error when loading configuration, using default values"
 msgstr ""
 "Apt a renvoyé une erreur lors du chargement de la configuration, utilisation "
 "des valeurs par défaut."
+
+#, python-format
+#~ msgid "Packages that are kept back: %s"
+#~ msgstr "Paquets qui sont conservés : %s"
+
+#, python-format
+#~ msgid "The URI %s failed to download, aborting"
+#~ msgstr "Échec du téléchargement de l'URI %s, abandon"
+
+#, python-format
+#~ msgid "Download finished, but file %s not there?!?"
+#~ msgstr "Téléchargement terminé mais le fichier %s est absent !"
+
+#~ msgid "Upgrade in minimal steps (and allow interrupting with SIGTERM"
+#~ msgstr ""
+#~ "Mise à niveau par étapes minimales (et interruption avec SIGTERM "
+#~ "autorisée)"
+
+#~ msgid "Stop ongoing upgrades or perform upgrades before shutdown"
+#~ msgstr ""
+#~ "Arrêter les mises à niveau en cours ou réaliser les mises à niveau avant "
+#~ "l'extinction."
 
 #, fuzzy
 #~| msgid "Packages that will be upgraded: %s"
