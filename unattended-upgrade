@@ -379,6 +379,8 @@ class PluginManager:
 class UnattendedUpgradesCache(apt.Cache):
 
     def __init__(self, rootdir: str) -> None:
+        # set by cache_commit()
+        self.dpkg_ran = False
         self._cached_candidate_pkgnames: set[str] = set()
         # remember the version adjust_candidate() resolved for a package so we
         # can re-apply it cheaply after a cache.clear() instead of recomputing
@@ -880,7 +882,8 @@ class UnattendedUpgradesResult:
                  pkgs_kept_back: KeptPkgs = KeptPkgs(set),
                  pkgs_removed: list[str] = [],
                  pkgs_kept_installed: list[str] = [],
-                 update_stamp: bool = False
+                 update_stamp: bool = False,
+                 dpkg_ran: bool = False
                  ) -> None:
         self.success = success
         self.result_str = result_str
@@ -889,6 +892,7 @@ class UnattendedUpgradesResult:
         self.pkgs_removed = pkgs_removed
         self.pkgs_kept_installed = pkgs_kept_installed
         self.update_stamp = update_stamp
+        self.dpkg_ran = dpkg_ran
 
 
 def is_dpkg_journal_dirty() -> bool:
@@ -1284,7 +1288,7 @@ def python_regex_is_posix(expression: str) -> bool:
     return re.match("^[-a-zA-Z0-9\\^\\$\\+\\.:]*$", expression) is not None
 
 
-def cache_commit(cache: apt.Cache,
+def cache_commit(cache: UnattendedUpgradesCache,
                  logfile_dpkg: str,
                  verbose: bool,
                  iprogress: apt.progress.base.InstallProgress | None = None,
@@ -1304,10 +1308,12 @@ def cache_commit(cache: apt.Cache,
         if verbose:
             logging.exception("Exception happened during upgrade.")
         cache.clear()
+    cache.dpkg_ran = True
     return res, error
 
 
-def upgrade_normal(cache: apt.Cache, logfile_dpkg: str, verbose: bool) -> bool:
+def upgrade_normal(cache: UnattendedUpgradesCache, logfile_dpkg: str,
+                   verbose: bool) -> bool:
     res, error = cache_commit(cache, logfile_dpkg, verbose)
     if res:
         logging.info(_("All upgrades installed"))
@@ -2778,6 +2784,58 @@ def try_nice(increment):
         os.nice(old_priority - os.nice(0))
 
 
+@contextlib.contextmanager
+def run_environment(options: Options):
+    """Set the Unattended-Upgrade::Run-Environment variables while the
+    block runs. Does nothing in dry-run and download-only mode.
+    """
+    environment = apt_pkg.config.value_list(
+        "Unattended-Upgrade::Run-Environment")
+    if options.dry_run or options.download_only:
+        yield
+        return
+    added = []
+    for entry in environment:
+        name, sep, value = entry.partition("=")
+        if not name or not sep:
+            logging.warning("Ignoring the invalid Unattended-Upgrade::"
+                            "Run-Environment entry \"%s\"", entry)
+        elif name not in os.environ:
+            # what the admin exported must still be set after the run
+            os.environ[name] = value
+            added.append(name)
+    try:
+        yield
+    finally:
+        for name in added:
+            os.environ.pop(name, None)
+
+
+def run_post_run_commands(logfile_dpkg: str) -> None:
+    """Run the Unattended-Upgrade::Post-Run commands with their output
+    appended to logfile_dpkg, a failing command is only logged.
+    """
+    commands = apt_pkg.config.value_list("Unattended-Upgrade::Post-Run")
+    if not commands:
+        return
+    try:
+        with open(logfile_dpkg, "a") as log:
+            for command in commands:
+                logging.debug("Running the Post-Run command: %s", command)
+                # like apt runs its DPkg::Post-Invoke hooks, see apt.conf(5)
+                ret = subprocess.call(
+                    ["/bin/sh", "-c", command], cwd="/tmp",
+                    stdin=subprocess.DEVNULL, stdout=log,
+                    stderr=subprocess.STDOUT)
+                if ret != 0:
+                    logging.warning("Post-Run command \"%s\" failed "
+                                    "with exit status %s", command, ret)
+    except OSError:
+        # must not fail the run
+        logging.exception("Running the Unattended-Upgrade::Post-Run "
+                          "commands failed")
+
+
 def main(options: Options, rootdir: str = "/") -> int:
     # useful for testing
     if not rootdir == "/":
@@ -2803,8 +2861,14 @@ def main(options: Options, rootdir: str = "/") -> int:
     plugin_manager = PluginManager()
 
     try:
-        res = run(options, rootdir, mem_log, logfile_dpkg,
-                  install_start_time)
+        with run_environment(options):
+            res = run(options, rootdir, mem_log, logfile_dpkg,
+                      install_start_time)
+        # like apt runs its DPkg::Post-Invoke hooks: only when dpkg was
+        # run but then also when it failed or when we got asked to stop
+        if (res.dpkg_ran
+                and not options.dry_run and not options.download_only):
+            run_post_run_commands(logfile_dpkg)
         logging.debug("upgrade result: %s %s" % (res.success, res.result_str))
 
         if res.update_stamp and not options.dry_run:
@@ -3091,7 +3155,7 @@ def run(options: Options,
             pkgs_removed=kernel_pkgs_removed,
             pkgs_kept_back=pkgs_kept_back,
             pkgs_kept_installed=kernel_pkgs_kept_installed,
-            update_stamp=True)
+            update_stamp=True, dpkg_ran=cache.dpkg_ran)
 
     # exit if there is nothing to do and nothing to report
     if (len(pending_autoremovals) == 0
@@ -3141,7 +3205,8 @@ def run(options: Options,
                 False, _("Upgrade was interrupted"),
                 pkgs=sorted(pkgs_upgraded),
                 pkgs_removed=kernel_pkgs_removed,
-                pkgs_kept_installed=kernel_pkgs_kept_installed)
+                pkgs_kept_installed=kernel_pkgs_kept_installed,
+                dpkg_ran=cache.dpkg_ran)
         pkg_conffile_prompt = pkg_conffile_prompt or install_conffile_prompt
         if greedy:
             pkgs = sorted(pkgs_upgraded)
@@ -3221,7 +3286,7 @@ def run(options: Options,
         pkgs_kept_back,
         kernel_pkgs_removed + pkgs_removed,
         kernel_pkgs_kept_installed + pkgs_kept_installed,
-        update_stamp=True)
+        update_stamp=True, dpkg_ran=cache.dpkg_ran)
 
 
 class Options:

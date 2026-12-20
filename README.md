@@ -397,6 +397,38 @@ Unattended-Upgrade::Automatic-Reboot-Time "02:00";
  Keep the downloaded deb packages after successful installs. By default
  these are removed after successful installs.
 
+* `Unattended-Upgrade::Run-Environment` - list of strings (default:empty)
+
+ Environment variables, as `NAME=value`, that are set while
+ unattended-upgrades installs and removes packages, so that dpkg, its
+ maintainer scripts and the apt hooks see them. A variable that is
+ already set in the environment is left alone.
+
+* `Unattended-Upgrade::Post-Run` - list of strings (default:empty)
+
+ Shell commands that are run once, in the given order, when
+ unattended-upgrades is done installing and removing packages. They run
+ like the `DPkg::Post-Invoke` hooks of apt (with `/bin/sh -c`, from
+ `/tmp`), their output goes to the dpkg log and a failing command is
+ only logged.
+
+ Both options do nothing with `--dry-run` and `--download-only`.
+
+ unattended-upgrades installs the upgrades in small steps by default, so
+ a `DPkg::Post-Invoke` hook of apt runs after every step. Together the
+ two options let a tool skip its hook during the run and do its work
+ once at the end.
+
+ Example - run needrestart once per run and not after every step:
+ ```
+ Unattended-Upgrade::Run-Environment { "NEEDRESTART_SUSPEND=1"; };
+ Unattended-Upgrade::Post-Run {
+     "test -x /usr/lib/needrestart/apt-pinvoke && /usr/lib/needrestart/apt-pinvoke || true";
+ };
+ ```
+ Give `apt-pinvoke` the same arguments as in the `DPkg::Post-Invoke`
+ line of `/etc/apt/apt.conf.d/99needrestart`.
+
 * `Acquire::http::Dl-Limit`, `Acquire::https::Dl-Limit` - integer (default:0)
 
  Use apt bandwidth limit feature, the number is how many KiB/s apt is
