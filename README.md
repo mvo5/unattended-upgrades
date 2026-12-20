@@ -426,8 +426,10 @@ Unattended-Upgrade::Automatic-Reboot-Time "02:00";
      "test -x /usr/lib/needrestart/apt-pinvoke && /usr/lib/needrestart/apt-pinvoke || true";
  };
  ```
- Give `apt-pinvoke` the same arguments as in the `DPkg::Post-Invoke`
- line of `/etc/apt/apt.conf.d/99needrestart`.
+ The Debian package ships this as
+ `/etc/apt/apt.conf.d/51unattended-upgrades-needrestart`, with the same
+ arguments for `apt-pinvoke` as in the `DPkg::Post-Invoke` line of
+ `/etc/apt/apt.conf.d/99needrestart`.
 
 * `Acquire::http::Dl-Limit`, `Acquire::https::Dl-Limit` - integer (default:0)
 

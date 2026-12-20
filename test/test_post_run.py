@@ -4,6 +4,8 @@ import os
 import unittest
 from unittest.mock import patch
 
+import apt_pkg
+
 from test.test_base import TestBase, MockOptions
 import unattended_upgrade
 
@@ -146,8 +148,8 @@ Unattended-Upgrade::Post-Run {
 
 
 class TestPostRunNeedrestart(TestPostRunBase):
-    """ the documented needrestart setup runs it once per run and not
-        after every step (Debian #1100685)
+    """ needrestart with a fake apt hook and the options of
+        data/51unattended-upgrades-needrestart.in
     """
 
     def setUp(self):
@@ -210,6 +212,24 @@ Unattended-Upgrade::Post-Run { "test -x %(hook)s && %(hook)s -m u || true"; };
 
     def test_needrestart_not_run_in_dry_run(self):
         self.assertEqual(self.run_u_u(dry_run=True), [])
+
+
+class TestNeedrestartConfig(unittest.TestCase):
+
+    def test_shipped_config(self):
+        # debian/rules fills in the arguments of the distribution
+        path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+            "data", "51unattended-upgrades-needrestart.in")
+        config = apt_pkg.Configuration()
+        apt_pkg.read_config_file(config, path)
+        self.assertEqual(
+            config.value_list("Unattended-Upgrade::Run-Environment"),
+            ["NEEDRESTART_SUSPEND=1"])
+        self.assertEqual(
+            config.value_list("Unattended-Upgrade::Post-Run"),
+            ["test -x /usr/lib/needrestart/apt-pinvoke && "
+             "/usr/lib/needrestart/apt-pinvoke@NEEDRESTART_ARGS@ || true"])
 
 
 if __name__ == "__main__":

@@ -19,6 +19,8 @@ if __name__ == "__main__":
                 ["data/logrotate.d/unattended-upgrades"]),
             ('../etc/update-motd.d/',
                 ["data/92-unattended-upgrades"]),
+            ('../etc/apt/apt.conf.d/',
+                ["data/51unattended-upgrades-needrestart"]),
             ('../usr/share/unattended-upgrades/',
                 ["data/20auto-upgrades",
                  "data/20auto-upgrades-disabled",

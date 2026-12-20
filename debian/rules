@@ -3,14 +3,19 @@
 PYTHON=python3
 DIST=$(shell dpkg-vendor --query Vendor)
 TARGET_DIST=$(shell dpkg-parsechangelog -S Distribution)
+# the arguments of apt-pinvoke in /etc/apt/apt.conf.d/99needrestart
+NEEDRESTART_ARGS=$(if $(filter Ubuntu,$(DIST)), -m u)
 export PYBUILD_TEST_ARGS=$(CURDIR)
 
 %:
 	dh $@ --buildsystem=pybuild
 
 override_dh_auto_build:
-	# copy the right template into place
+	# generate the config files of this distribution
 	cp data/50unattended-upgrades.$(DIST) data/50unattended-upgrades
+	sed 's/@NEEDRESTART_ARGS@/$(NEEDRESTART_ARGS)/' \
+		data/51unattended-upgrades-needrestart.in \
+		> data/51unattended-upgrades-needrestart
 	$(PYTHON) setup.py build
 
 execute_after_dh_auto_test:

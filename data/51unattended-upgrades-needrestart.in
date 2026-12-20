@@ -1,0 +1,16 @@
+// Run needrestart once per unattended-upgrades run.
+//
+// unattended-upgrades installs the upgrades in small steps, so without
+// this the apt hook of needrestart runs after every step and may restart
+// the same service over and over, see Debian bug #1100685.
+//
+// TODO: this belongs into the needrestart package, next to the
+// DPkg::Post-Invoke line in /etc/apt/apt.conf.d/99needrestart that it
+// must be kept in sync with. Drop it here once needrestart ships it.
+
+// make the apt hook of needrestart skip its run but remember that
+// packages were installed, see needrestart(1)
+Unattended-Upgrade::Run-Environment { "NEEDRESTART_SUSPEND=1"; };
+
+// and run it once at the end instead
+Unattended-Upgrade::Post-Run {"test -x /usr/lib/needrestart/apt-pinvoke && /usr/lib/needrestart/apt-pinvoke@NEEDRESTART_ARGS@ || true"; };
