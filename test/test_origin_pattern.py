@@ -47,6 +47,9 @@ class MockCache(dict):
 
     def is_in_allowed_origin_cached(self, ver):
         return is_in_allowed_origin(ver, self.allowed_origins)
+
+    def is_trusted_cached(self, ver):
+        return any(o.trusted for o in ver.origins)
     allowed_origins: list[str] = []
     blacklist: list[str] = []
     whitelist: list[str] = []

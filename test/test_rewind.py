@@ -95,6 +95,17 @@ class TestRewindCache(TestBase):
         self.assertEqual(self.cache.is_in_allowed_origin_cached(ver), expected)
         self.assertFalse(self.cache.is_in_allowed_origin_cached(None))
 
+    def test_is_trusted_cached(self):
+        """ the memoized trust check matches the uncached one and caches """
+        ver = self.cache["test-package"].candidate
+        expected = any(o.trusted for o in ver.origins)
+        self.assertEqual(self.cache.is_trusted_cached(ver), expected)
+        self.assertIn(ver._cand.id, self.cache._trusted_memo)
+        self.assertEqual(self.cache.is_trusted_cached(ver), expected)
+        # the ids can change when the cache is reopened
+        self.cache.open()
+        self.assertEqual(self.cache._trusted_memo, {})
+
 
 if __name__ == "__main__":
     import logging
