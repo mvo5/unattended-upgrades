@@ -108,6 +108,30 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
                      'Acquire::Retries "0";\n')
         return archives
 
+    def add_other_build(self):
+        """Add a not allowed repository, listed first, with another build
+           of test-package 2.0: same version string, different size"""
+        lists = os.path.join(self.rootdir, "var", "lib", "apt", "lists")
+        base = os.path.join(lists, "thirdparty.example.org_debian_dists_"
+                            "stable_")
+        with open(base + "Release", "w") as fp:
+            fp.write("Origin: Thirdparty\nLabel: Thirdparty\nSuite: stable\n"
+                     "Codename: stable\n"
+                     "Date: Tue, 08 Apr 2014  6:19:06 UTC\n"
+                     "Architectures: amd64\nComponents: main\n")
+        with open(base + "Release.gpg", "w"):
+            pass
+        with open(base + "main_binary-amd64_Packages", "w") as fp:
+            fp.write("Package: test-package\nArchitecture: all\n"
+                     "Version: 2.0\nDescription-en: rebuilt test package\n"
+                     "Filename: test-package_2.0_all.deb\nSize: 625\n\n")
+        sources = os.path.join(self.rootdir, "etc", "apt", "sources.list")
+        with open(sources) as fp:
+            content = fp.read()
+        with open(sources, "w") as fp:
+            fp.write("deb http://thirdparty.example.org/debian stable main\n"
+                     + content)
+
     def run_greedy(self):
         options = MockOptions()
         options.minimal_upgrade_steps = True
@@ -123,6 +147,24 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
         log = self.run_greedy()
         self.assertIn("Packages that may be upgraded: test-package", log)
         self.assertIn("Packages that were upgraded: test-package", log)
+        self.assertIn("All upgrades installed", log)
+
+    def test_greedy_same_version_in_not_allowed_origin(self):
+        # the other build is the candidate until the never-pin of the not
+        # allowed origin applies, the allowed build must still be installed
+        self.add_other_build()
+        log = self.run_greedy()
+        self.assertIn("Packages that were upgraded: test-package", log)
+        self.assertIn("All upgrades installed", log)
+
+    def test_not_greedy_same_version_in_not_allowed_origin(self):
+        self.add_other_build()
+        options = MockOptions()
+        options.minimal_upgrade_steps = False
+        unattended_upgrade.main(options, rootdir=self.rootdir)
+        with open(self.log) as fp:
+            log = fp.read()
+        self.assertIn("Packages that will be upgraded: test-package", log)
         self.assertIn("All upgrades installed", log)
 
     def test_greedy_nothing_upgradable(self):
