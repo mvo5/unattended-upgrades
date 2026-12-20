@@ -3135,6 +3135,14 @@ def run(options: Options,
                 cache, auto_removable_kernel_pkgs, logfile_dpkg,
                 options.minimal_upgrade_steps,
                 options.verbose or options.debug, options.dry_run)
+            if not kernel_pkgs_remove_success and not should_stop():
+                # dpkg failed: its database may be in a bad state, so
+                # whatever we do next would fail as well
+                return UnattendedUpgradesResult(
+                    False, _("Auto-removing the packages failed!"),
+                    pkgs_removed=kernel_pkgs_removed,
+                    pkgs_kept_installed=kernel_pkgs_kept_installed,
+                    dpkg_ran=cache.dpkg_ran)
             auto_removable = get_auto_removable(cache)
 
     previous_autoremovals = auto_removable
@@ -3240,9 +3248,14 @@ def run(options: Options,
     # (unless u-u got signalled to stop gracefully quickly)
     pkgs_removed: list[str] = []
     pkgs_kept_installed: list[str] = []
-    if ((apt_pkg.config.find_b(
+    if not pkg_install_success:
+        # dpkg failed: its database may be in a bad state, so the
+        # auto-removal would fail as well
+        logging.warning("Installing the upgrades failed, not "
+                        "auto-removing packages")
+    elif ((apt_pkg.config.find_b(
             "Unattended-Upgrade::Remove-Unused-Dependencies", False)
-         and not SIGNAL_STOP_REQUEST)):
+           and not SIGNAL_STOP_REQUEST)):
         auto_removals = get_auto_removable(cache)
         (pkg_remove_success,
          pkgs_removed,

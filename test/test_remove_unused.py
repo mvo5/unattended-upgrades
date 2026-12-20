@@ -3,6 +3,7 @@
 import os
 import subprocess
 import unittest
+from unittest.mock import patch
 
 import apt
 
@@ -133,6 +134,50 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
             self.assertFalse(needle_kernel_bad in haystack,
                              "Found '%s' in '%s'" % (needle_kernel_bad,
                                                      haystack))
+
+    def _count_dpkg_runs_when_dpkg_fails(self, minimal_steps):
+        apt_conf = os.path.join(self.rootdir, "etc", "apt", "apt.conf")
+        with open(apt_conf, "w") as fp:
+            fp.write("""
+Unattended-Upgrade::Keep-Debs-After-Install "true";
+Unattended-Upgrade::Allowed-Origins {
+    "Ubuntu:lucid-security";
+};
+Unattended-Upgrade::Remove-Unused-Dependencies "true";
+Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
+""")
+        options = MockOptions()
+        options.minimal_upgrade_steps = minimal_steps
+        with patch("apt.Cache.commit", side_effect=SystemError(
+                "installArchives() failed")) as commit:
+            self.assertEqual(
+                unattended_upgrade.main(options, rootdir=self.rootdir), 1)
+        with open(self.log) as f:
+            return commit.call_count, f.read()
+
+    def test_failed_install_stops_the_run(self):
+        # the dpkg database may be in a bad state after a failure, so
+        # there must be no auto-removal after a failed install
+        apt.apt_pkg.config.clear("APT::VersionedKernelPackages")
+        for minimal_steps in (True, False):
+            dpkg_runs, log = self._count_dpkg_runs_when_dpkg_fails(
+                minimal_steps)
+            self.assertEqual(dpkg_runs, 1, minimal_steps)
+            self.assertIn("Installing the upgrades failed", log)
+            self.assertNotIn("auto-removed", log)
+
+    def test_failed_kernel_removal_stops_the_run(self):
+        # and no install after a failed removal of the unused kernels
+        apt.apt_pkg.config.set("APT::VersionedKernelPackages::", "linux-image")
+        self.addCleanup(
+            apt.apt_pkg.config.clear, "APT::VersionedKernelPackages")
+        for minimal_steps in (True, False):
+            dpkg_runs, log = self._count_dpkg_runs_when_dpkg_fails(
+                minimal_steps)
+            self.assertEqual(dpkg_runs, 1, minimal_steps)
+            self.assertIn("Removing unused kernel packages", log)
+            self.assertNotIn("Packages that will be upgraded", log)
+            self.assertNotIn("Packages that may be upgraded", log)
 
     def test_remove_valid(self):
         cache = unattended_upgrade.UnattendedUpgradesCache(
