@@ -1,0 +1,280 @@
+#!/usr/bin/python3
+
+import hashlib
+import importlib.machinery
+import importlib.util
+import logging
+import os
+import shutil
+import tempfile
+import unittest
+from threading import Event
+from unittest.mock import MagicMock, patch
+
+import apt
+
+from test.test_base import TestBase, MockOptions
+import unattended_upgrade
+
+apt.apt_pkg.config.set("APT::Architecture", "amd64")
+
+DEFERRED = "Defer-Install-To-Shutdown: yes"
+
+FAKE_DPKG = r"""#!/usr/bin/python3
+import os
+import re
+import sys
+
+status = os.path.join(os.path.dirname(sys.argv[0]), "..", "..",
+                      "var", "lib", "dpkg", "status")
+if "--unpack" in sys.argv:
+    with open(status) as fp:
+        content = fp.read()
+    for arg in sys.argv:
+        m = re.match(r".*/([^/_]+)_([^/_]+)_all\.deb$", arg)
+        if m:
+            content = re.sub(
+                r"(Package: %s\n(?:[^\n]+\n)*?Version: )[^\n]+"
+                % re.escape(m.group(1)), r"\g<1>" + m.group(2), content)
+    with open(status, "w") as fp:
+        fp.write(content)
+"""
+
+
+class TestDeferInstallToShutdown(TestBase):
+    """Upgrades marked Defer-Install-To-Shutdown are kept back by the
+       normal runs and installed by the run of unattended-upgrade-shutdown
+    """
+
+    def setUp(self):
+        TestBase.setUp(self)
+        self.rootdir = self.make_fake_aptroot(
+            template=os.path.join(self.testdir, "root.unused-deps"),
+            fake_pkgs=[
+                ("test-package", "1.0",
+                 {"Depends": ["test-package-dependency"]}),
+                ("test-package-dependency", "1.0", {}),
+                ("test-package-other", "1.0", {}),
+            ]
+        )
+        # dpkg that only updates the version in the status file
+        fake_dpkg = os.path.join(self.rootdir, "usr", "bin", "dpkg")
+        with open(fake_dpkg, "w") as fp:
+            fp.write(FAKE_DPKG)
+        # fake on_ac_power
+        os.environ["PATH"] = (os.path.join(self.rootdir, "usr", "bin") + ":"
+                              + os.environ["PATH"])
+        self.apt_conf = os.path.join(self.rootdir, "etc", "apt", "apt.conf")
+        with open(self.apt_conf, "w") as fp:
+            fp.write("""
+Unattended-Upgrade::Allowed-Origins {
+    "Ubuntu:lucid-security";
+};
+Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
+""")
+        self.log = os.path.join(
+            self.rootdir, "var", "log", "unattended-upgrades",
+            "unattended-upgrades.log")
+        os.makedirs(os.path.dirname(self.log), exist_ok=True)
+        with open(self.log, "w"):
+            pass
+        self.marker = os.path.join(
+            self.rootdir, unattended_upgrade.DEFERRED_MARKER_FILE)
+        os.environ.pop("UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN",
+                       None)
+        self.addCleanup(os.environ.pop,
+                        "UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN",
+                        None)
+        # the dependency can only be upgraded on shutdown, test-package
+        # needs it and test-package-other is independent
+        self.set_archive([
+            ("test-package", "2.0", "Depends: test-package-dependency "
+                                    "(= 2.0)"),
+            ("test-package-dependency", "2.0", DEFERRED),
+            ("test-package-other", "2.0", "")])
+
+    def set_archive(self, pkgs):
+        """Replace the lucid-security packages with pkgs, a list of
+           (name, version, extra fields), their debs are already
+           downloaded"""
+        lists = os.path.join(self.rootdir, "var", "lib", "apt", "lists")
+        archives = os.path.join(self.rootdir, "var", "cache", "apt",
+                                "archives")
+        deb = os.path.join(archives, "test-package_2.0_all.deb")
+        with open(os.path.join(lists, "archive.ubuntu.com_ubuntu_dists_"
+                               "lucid-security_main_binary-amd64_Packages"),
+                  "w") as fp:
+            for name, ver, fields in pkgs:
+                debname = "%s_%s_all.deb" % (name, ver)
+                fp.write("Package: %s\nArchitecture: all\nVersion: %s\n"
+                         % (name, ver))
+                if fields:
+                    fp.write(fields + "\n")
+                fp.write("Filename: %s\nSize: %s\nSHA256: %s\n\n" % (
+                    debname, os.path.getsize(deb),
+                    hashlib.sha256(open(deb, "rb").read()).hexdigest()))
+                if not os.path.exists(os.path.join(archives, debname)):
+                    shutil.copy(deb, os.path.join(archives, debname))
+        cachedir = os.path.dirname(archives)
+        for f in os.listdir(cachedir):
+            if f.endswith(".bin"):
+                os.unlink(os.path.join(cachedir, f))
+        # nothing can be downloaded, only the debs above are available
+        with open(self.apt_conf, "a") as fp:
+            fp.write('Acquire::http::Proxy "http://127.0.0.1:9";\n'
+                     'Acquire::Retries "0";\n')
+
+    def run_uu(self, minimal_steps=True, **kwargs):
+        options = MockOptions()
+        options.minimal_upgrade_steps = minimal_steps
+        for k, v in kwargs.items():
+            setattr(options, k, v)
+        self.ret = unattended_upgrade.main(options, rootdir=self.rootdir)
+        with open(self.log) as fp:
+            return fp.read()
+
+    def assert_deferred(self, log, upgraded):
+        self.assertIn(upgraded + ": test-package-other\n", log)
+        self.assertIn("Package test-package-dependency is kept back to be "
+                      "upgraded on the next shutdown.", log)
+        self.assertIn("Package test-package is kept back because a related "
+                      "package is kept back", log)
+        self.assertTrue(os.path.exists(self.marker))
+        self.assertEqual(self.ret, 0)
+
+    def test_deferred_greedy(self):
+        self.assert_deferred(self.run_uu(), "Packages that were upgraded")
+
+    def test_deferred_not_greedy(self):
+        self.assert_deferred(self.run_uu(minimal_steps=False),
+                             "Packages that will be upgraded")
+
+    def test_installed_on_shutdown(self):
+        os.environ["UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"] = "1"
+        log = self.run_uu()
+        self.assertIn("Packages that were upgraded: test-package "
+                      "test-package-dependency test-package-other\n", log)
+        self.assertNotIn("kept back", log)
+        self.assertFalse(os.path.exists(self.marker))
+        self.assertEqual(self.ret, 0)
+
+    def test_downloaded_by_download_only(self):
+        log = self.run_uu(minimal_steps=False, download_only=True)
+        self.assertIn("pkgs that look like they should be upgraded: "
+                      "test-package\ntest-package-dependency\n"
+                      "test-package-other\n", log)
+        self.assertEqual(self.ret, 0)
+
+    def test_dry_run_leaves_marker_alone(self):
+        log = self.run_uu(dry_run=True)
+        self.assertIn("Packages that were upgraded: test-package-other\n",
+                      log)
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_marker_removed_without_deferred_upgrades(self):
+        self.set_archive([
+            ("test-package", "2.0", ""),
+            ("test-package-dependency", "2.0", ""),
+            ("test-package-other", "2.0", "")])
+        os.makedirs(os.path.dirname(self.marker), exist_ok=True)
+        with open(self.marker, "w"):
+            pass
+        log = self.run_uu()
+        self.assertIn("Packages that were upgraded: test-package "
+                      "test-package-dependency test-package-other\n", log)
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_field_value_not_yes(self):
+        self.set_archive([
+            ("test-package", "2.0", ""),
+            ("test-package-dependency", "2.0",
+             "Defer-Install-To-Shutdown: no"),
+            ("test-package-other", "2.0", "")])
+        log = self.run_uu()
+        self.assertIn("Packages that were upgraded: test-package "
+                      "test-package-dependency test-package-other\n", log)
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_held_package_is_not_pending(self):
+        status = os.path.join(self.rootdir, "var", "lib", "dpkg", "status")
+        with open(status) as fp:
+            content = fp.read()
+        content = content.replace(
+            "Package: test-package-dependency\nStatus: install ok installed",
+            "Package: test-package-dependency\nStatus: hold ok installed")
+        with open(status, "w") as fp:
+            fp.write(content)
+        log = self.run_uu()
+        self.assertIn("Package test-package-dependency is marked to be held "
+                      "back.", log)
+        self.assertFalse(os.path.exists(self.marker))
+
+    def test_not_allowed_origin_is_not_pending(self):
+        with open(self.apt_conf, "w") as fp:
+            fp.write('Unattended-Upgrade::Allowed-Origins { '
+                     '"Ubuntu:lucid-updates"; };\n'
+                     'Unattended-Upgrade::Skip-Updates-On-Metered-Connections '
+                     '"false";\n'
+                     'Acquire::http::Proxy "http://127.0.0.1:9";\n')
+        self.run_uu()
+        self.assertFalse(os.path.exists(self.marker))
+
+
+class TestShutdownHelper(unittest.TestCase):
+    """unattended-upgrade-shutdown installs the pending deferred upgrades
+       even when InstallOnShutdown is off
+    """
+
+    def setUp(self):
+        # the handlers left by the main() of other tests log to removed dirs
+        handlers = logging.root.handlers
+        logging.root.handlers = []
+        self.addCleanup(setattr, logging.root, "handlers", handlers)
+        path = os.path.join(os.path.dirname(os.path.dirname(
+            os.path.abspath(__file__))), "unattended-upgrade-shutdown")
+        loader = importlib.machinery.SourceFileLoader("uu_shutdown", path)
+        spec = importlib.util.spec_from_loader("uu_shutdown", loader)
+        self.uus = importlib.util.module_from_spec(spec)
+        loader.exec_module(self.uus)
+        self.tempdir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tempdir)
+        self.marker = os.path.join(self.tempdir, "marker")
+        patcher = patch.object(self.uus, "DEFERRED_MARKER_FILE",
+                               self.marker)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.uus.apt_pkg.config.set(
+            "Unattended-Upgrade::InstallOnShutdown", "false")
+        self.addCleanup(self.uus.apt_pkg.config.clear,
+                        "Unattended-Upgrade::InstallOnShutdown")
+
+    def shutdown_mode(self):
+        helper = object.__new__(self.uus.UnattendedUpgradesShutdown)
+        helper.options = MagicMock(stop_only=False)
+        helper.apt_pkg_reinit_done = True
+        helper.on_shutdown_mode = None
+        helper.stop_signal_received = Event()
+        with patch.object(self.uus.subprocess, "Popen") as popen, \
+                patch.object(self.uus, "log_msg"), \
+                patch.object(self.uus, "log_progress"):
+            popen.return_value.poll.return_value = None
+            helper.try_iter_on_shutdown()
+        return helper.on_shutdown_mode, popen
+
+    def test_no_marker(self):
+        mode, popen = self.shutdown_mode()
+        self.assertFalse(mode)
+        popen.assert_not_called()
+
+    def test_marker(self):
+        with open(self.marker, "w"):
+            pass
+        mode, popen = self.shutdown_mode()
+        self.assertTrue(mode)
+        popen.assert_called_once()
+        self.assertEqual(popen.call_args.kwargs["env"][
+            "UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN"], "1")
+
+
+if __name__ == "__main__":
+    unittest.main()
