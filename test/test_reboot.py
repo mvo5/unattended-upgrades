@@ -37,6 +37,52 @@ class RebootTestCase(TestBase):
         unattended_upgrade.reboot_if_requested_and_needed()
         self.assertEqual(mock_call.called, False)
 
+    @patch("subprocess.check_output", return_value="")
+    @patch("unattended_upgrade.logged_in_users", return_value=(set(), set()))
+    def test_no_reboot_for_tried_deferred_upgrades(self, mock_users,
+                                                   mock_call):
+        def write(path, content):
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fp:
+                fp.write(content)
+        record = os.path.join(self.tempdir,
+                              unattended_upgrade.DEFERRED_RECORD_FILE)
+        tried = os.path.join(self.tempdir,
+                             unattended_upgrade.DEFERRED_TRIED_FILE)
+        pkgs = os.path.join(self.tempdir, "reboot-required.pkgs")
+        patcher = patch.object(unattended_upgrade,
+                               "REBOOT_REQUIRED_PKGS_FILE", pkgs)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        write(record, "foo amd64 2.0\n")
+        write(tried, "foo amd64 2.0\n")
+        write(pkgs, "foo\n")
+        unattended_upgrade.reboot_if_requested_and_needed(self.tempdir)
+        self.assertFalse(mock_call.called)
+        # another package needs the reboot
+        write(pkgs, "foo\nlinux-image-6.0.0-1-generic\n")
+        unattended_upgrade.reboot_if_requested_and_needed(self.tempdir)
+        self.assertTrue(mock_call.called)
+        # a newer deferred version was not tried yet
+        mock_call.reset_mock()
+        write(pkgs, "foo\n")
+        write(record, "foo amd64 3.0\n")
+        unattended_upgrade.reboot_if_requested_and_needed(self.tempdir)
+        self.assertTrue(mock_call.called)
+
+    @patch("subprocess.check_output")
+    def test_no_reboot_while_shutting_down(self, mock_call):
+        with patch.dict(os.environ,
+                        {"UNATTENDED_UPGRADES_FORCE_INSTALL_ON_SHUTDOWN": "1"}):
+            unattended_upgrade.reboot_if_requested_and_needed()
+            self.assertFalse(mock_call.called)
+            # unchanged with InstallOnShutdown
+            apt_pkg.config.set("Unattended-Upgrade::InstallOnShutdown", "1")
+            self.addCleanup(apt_pkg.config.clear,
+                            "Unattended-Upgrade::InstallOnShutdown")
+            unattended_upgrade.reboot_if_requested_and_needed()
+            self.assertTrue(mock_call.called)
+
     @patch("subprocess.check_output")
     def test_no_reboot_done_because_no_option(self, mock_call):
         apt_pkg.config.set("Unattended-Upgrade::Automatic-Reboot", "0")
