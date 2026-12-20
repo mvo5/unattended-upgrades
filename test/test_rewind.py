@@ -3,6 +3,8 @@
 import os
 import unittest
 
+import apt
+
 from unittest.mock import patch
 
 import unattended_upgrade
@@ -105,6 +107,22 @@ class TestRewindCache(TestBase):
         # the ids can change when the cache is reopened
         self.cache.open()
         self.assertEqual(self.cache._trusted_memo, {})
+
+    def test_get_changes(self):
+        """ get_changes() returns what apt.Cache.get_changes() returns """
+        self.assertEqual(self.cache.get_changes(), [])
+        options = MockOptions()
+        options.try_run = True
+        to_upgrade = unattended_upgrade.calculate_upgradable_pkgs(
+            self.cache, options)
+        unattended_upgrade.rewind_cache(self.cache, to_upgrade)
+        changes = self.cache.get_changes()
+        self.assertEqual(changes, apt.Cache.get_changes(self.cache))
+        for pkg in to_upgrade:
+            self.assertIn(pkg, changes)
+        # and again after reopening
+        self.cache.open()
+        self.assertEqual(self.cache.get_changes(), [])
 
 
 if __name__ == "__main__":
