@@ -388,6 +388,10 @@ class UnattendedUpgradesCache(apt.Cache):
         # memoize is_in_allowed_origin() results; a version's origins and the
         # allowed_origins list are both constant for a run
         self._in_allowed_origin_memo: dict[tuple[str, str], bool] = {}
+        # memoize whether a version comes from a trusted origin, by version
+        # id; the ids can change when the cache is reopened, so open() resets
+        # this
+        self._trusted_memo: dict[int, bool] = {}
 
         self.allowed_origins = get_allowed_origins()
         logging.info(_("Allowed origins are: %s"),
@@ -572,6 +576,7 @@ class UnattendedUpgradesCache(apt.Cache):
 
     def open(self, progress: apt.progress.base.OpProgress | None = None) -> None:
         apt.Cache.open(self, progress)
+        self._trusted_memo.clear()
         # apply pinning generated from unattended-upgrades configuration
         self.apply_pinning(self.pinning_from_config())
 
@@ -625,6 +630,17 @@ class UnattendedUpgradesCache(apt.Cache):
         if cached is None:
             cached = is_in_allowed_origin(ver, self.allowed_origins)
             self._in_allowed_origin_memo[key] = cached
+        return cached
+
+    def is_trusted_cached(self, ver: apt.package.Version) -> bool:
+        """ memoized check that ver comes from at least one trusted origin
+        """
+        key = _version_id(ver)
+        cached = self._trusted_memo.get(key) if key is not None else None
+        if cached is None:
+            cached = any(o.trusted for o in ver.origins)
+            if key is not None:
+                self._trusted_memo[key] = cached
         return cached
 
     def call_checked(self, function, pkg, **kwargs):
@@ -1523,6 +1539,18 @@ def _version_origin_files(
     return ver.origins
 
 
+def _version_id(ver: apt.package.Version) -> int | None:
+    """Return the id apt gives ver in the opened cache, if available.
+
+    Two builds of a package can share a version string; the id tells them
+    apart. It can change when the cache is reopened.
+    """
+    cand = getattr(ver, "_cand", None)
+    if isinstance(cand, apt_pkg.Version):
+        return cand.id
+    return None
+
+
 def is_in_allowed_origin(ver: apt.package.Version, allowed_origins: list[str]) -> bool:
     if not ver:
         return False
@@ -1681,7 +1709,7 @@ def sanity_problem(cache: UnattendedUpgradesCache,
         if pkg.marked_install or pkg.marked_upgrade:
             # apt will never fallback from a trusted to a untrusted
             # origin so its good enough if we have a single trusted one
-            if not any([o.trusted for o in pkg.candidate.origins]):
+            if not cache.is_trusted_cached(pkg.candidate):
                 return ("pkg %s is not from a trusted origin" % pkg.name)
             if not cache.is_in_allowed_origin_cached(pkg.candidate):
                 return ("pkg %s is not in an allowed origin" % pkg.name)
