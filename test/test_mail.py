@@ -163,6 +163,92 @@ Debian-Security']
             " linux-image libc6\n\n", mail_txt)
         self.assertEqual(mail_txt.count("linux-image"), 2)
 
+    def test_summary_mail_reboot_plan(self):
+        with open(unattended_upgrade.REBOOT_REQUIRED_FILE, "w") as fp:
+            fp.write("")
+        apt_pkg.config.set(
+            "Unattended-Upgrade::Automatic-Reboot-Time", "02:00")
+        self.addCleanup(apt_pkg.config.clear,
+                        "Unattended-Upgrade::Automatic-Reboot-Time")
+        for plan, line in [
+                (None, None),
+                ((True, set()), "Automatic reboot: scheduled for 02:00"),
+                ((False, {"bob", "alice"}),
+                 "Automatic reboot: skipped, logged in: alice, bob"),
+                ((False, set()), "Automatic reboot: disabled")]:
+            send_summary_mail(*self._return_mock_data(), "/", plan)
+            with open(os.path.join(self.tempdir, "mail.txt"), "rb") as fp:
+                mail_txt = fp.read().decode("utf-8")
+            if line is None:
+                self.assertNotIn("Automatic reboot:", mail_txt)
+            else:
+                self.assertIn(
+                    "or a previous one.\n\n" + line + "\n\n", mail_txt)
+
+    def _setup_reboot(self, mock_run, with_users):
+        with open(unattended_upgrade.REBOOT_REQUIRED_FILE, "w") as fp:
+            fp.write("")
+        for key, value in [("Automatic-Reboot", "1"),
+                           ("Automatic-Reboot-Time", "03:00"),
+                           ("Automatic-Reboot-WithUsers", with_users)]:
+            apt_pkg.config.set("Unattended-Upgrade::" + key, value)
+            self.addCleanup(apt_pkg.config.clear,
+                            "Unattended-Upgrade::" + key)
+        mock_run.return_value = unattended_upgrade.UnattendedUpgradesResult(
+            True, "All upgrades installed", ["2vcard"], update_stamp=True)
+        kept = patch("unattended_upgrade.update_kept_pkgs_file")
+        kept.start()
+        self.addCleanup(kept.stop)
+
+    def _main_with_reboot(self, mock_run, with_users):
+        self._setup_reboot(mock_run, with_users)
+        with patch("unattended_upgrade.write_stamp_file"):
+            self.assertEqual(unattended_upgrade.main(MockOptions()), 0)
+        with open(os.path.join(self.tempdir, "mail.txt"), "rb") as fp:
+            return fp.read().decode("utf-8")
+
+    @patch("unattended_upgrade.schedule_shutdown")
+    @patch("unattended_upgrade.logged_in_users")
+    @patch("unattended_upgrade.run")
+    def test_main_mail_reboot_scheduled(self, mock_run, mock_users,
+                                        mock_shutdown):
+        mail_txt = self._main_with_reboot(mock_run, "1")
+        self.assertIn("Automatic reboot: scheduled for 03:00", mail_txt)
+        mock_shutdown.assert_called_once_with()
+        mock_users.assert_not_called()
+
+    @patch("unattended_upgrade.schedule_shutdown")
+    @patch("unattended_upgrade.logged_in_users",
+           return_value=({"user"}, set()))
+    @patch("unattended_upgrade.run")
+    def test_main_mail_reboot_skipped(self, mock_run, mock_users,
+                                      mock_shutdown):
+        mail_txt = self._main_with_reboot(mock_run, "0")
+        self.assertIn("Automatic reboot: skipped, logged in: user", mail_txt)
+        mock_shutdown.assert_not_called()
+        # the mail and the reboot step use the same check
+        mock_users.assert_called_once_with()
+
+    @patch("unattended_upgrade.send_summary_mail")
+    @patch("unattended_upgrade.schedule_shutdown")
+    @patch("unattended_upgrade.logged_in_users",
+           side_effect=UnicodeDecodeError("utf-8", b"\xff", 0, 1, "bad"))
+    @patch("unattended_upgrade.run")
+    def test_main_mail_reboot_users_error(self, mock_run, mock_users,
+                                          mock_shutdown, mock_mail):
+        """ a failing users check fails after the summary mail, as before """
+        self._setup_reboot(mock_run, "0")
+        with patch("unattended_upgrade.write_stamp_file") as mock_stamp:
+            with self.assertRaises(UnicodeDecodeError):
+                unattended_upgrade.main(MockOptions())
+        mock_stamp.assert_called_once_with()
+        self.assertEqual(mock_users.call_count, 2)
+        mock_shutdown.assert_not_called()
+        summary, error = mock_mail.call_args_list
+        self.assertEqual(summary.args[2], "All upgrades installed")
+        self.assertIsNone(summary.args[9])
+        self.assertEqual(error.args[2], "An error occurred")
+
     def test_summary_mail_no_reboot(self):
         send_summary_mail(*self._return_mock_data())
         with open(os.path.join(self.tempdir, "mail.txt"), "rb") as fp:

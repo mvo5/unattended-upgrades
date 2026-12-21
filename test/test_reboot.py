@@ -174,6 +174,25 @@ class RebootTestCase(TestBase):
         mock_call.assert_called_with(["/sbin/shutdown", "-r", "06:00"],
                                      stderr=subprocess.STDOUT)
 
+    @patch("unattended_upgrade.schedule_shutdown")
+    @patch("unattended_upgrade.logged_in_users",
+           return_value=({'sysuser', 'user'}, {'sysuser'}))
+    def test_reboot_plan(self, mock_users, mock_shutdown):
+        apt_pkg.config.set(
+            "Unattended-Upgrade::Automatic-Reboot-WithUsers", "0")
+        apt_pkg.config.set(
+            "Unattended-Upgrade::Automatic-Reboot-WithSystemUsers", "1")
+        plan = unattended_upgrade.get_reboot_plan()
+        self.assertEqual(plan, (False, {'user'}))
+        # a given plan is followed without checking the users again
+        with self.assertLogs(level="WARNING") as logs:
+            unattended_upgrade.reboot_if_requested_and_needed(plan)
+        self.assertIn("non-system user {'user'} is logged in", logs.output[0])
+        mock_users.assert_called_once_with()
+        mock_shutdown.assert_not_called()
+        unattended_upgrade.reboot_if_requested_and_needed((True, set()))
+        mock_shutdown.assert_called_once_with()
+
     @patch("subprocess.call")
     def test_logged_in_users(self, mock_call):
         # some pgm that always output a word
