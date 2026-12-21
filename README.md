@@ -301,13 +301,12 @@ Supported Options Reference
  The shutdown waits for the upgrade at most for logind's
  `InhibitDelayMaxSec`, which unattended-upgrades sets to 30 seconds,
  then the upgrade is stopped and what is left is installed on a later
- shutdown. To allow more time, put a file with the same name as the one
- of unattended-upgrades in `/etc/systemd/logind.conf.d/`. A setting in
- `/etc/systemd/logind.conf`, or in a drop-in whose name sorts before
- `unattended-upgrades-logind-maxdelay.conf`, has no effect because the
- file of unattended-upgrades is read after it:
+ shutdown. To allow more time, put a drop-in whose name sorts after
+ `10-unattended-upgrades-logind-maxdelay.conf` in
+ `/etc/systemd/logind.conf.d/`. A setting in `/etc/systemd/logind.conf`
+ has no effect because the drop-ins are read after it:
  ```
- # /etc/systemd/logind.conf.d/unattended-upgrades-logind-maxdelay.conf
+ # /etc/systemd/logind.conf.d/60-local.conf
  [Login]
  InhibitDelayMaxSec=30min
  ```
