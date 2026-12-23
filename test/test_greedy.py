@@ -77,15 +77,15 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
         with open(self.apt_conf, "a") as fp:
             fp.write('Unattended-Upgrade::InstallOnShutdown "true";\n')
 
-    def set_archive(self, pkgs):
-        """Replace the lucid-security packages with pkgs, a list of
+    def set_archive(self, pkgs, suite="lucid-security"):
+        """Replace the packages of suite with pkgs, a list of
            (name, version, depends), their debs are already downloaded"""
         lists = os.path.join(self.rootdir, "var", "lib", "apt", "lists")
         archives = os.path.join(self.rootdir, "var", "cache", "apt",
                                 "archives")
         deb = os.path.join(archives, "test-package_2.0_all.deb")
         with open(os.path.join(lists, "archive.ubuntu.com_ubuntu_dists_"
-                               "lucid-security_main_binary-amd64_Packages"),
+                               "%s_main_binary-amd64_Packages" % suite),
                   "w") as fp:
             for name, ver, depends in pkgs:
                 debname = "%s_%s_all.deb" % (name, ver)
@@ -178,6 +178,65 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
                       log)
         self.assertIn("INFO All upgrades installed\n", log)
         self.assertIn("Package test-package is blacklisted.", log)
+        self.assertEqual(self.ret, 0)
+
+    def test_greedy_not_allowed_origin(self):
+        # test-package only has an upgrade in lucid-updates, which is not
+        # an allowed origin
+        self.set_archive([("test-package-dependency", "2.0", "")])
+        self.set_archive([("test-package", "2.0", "")], "lucid-updates")
+        log = self.run_greedy()
+        self.assertIn("Packages that may be upgraded: "
+                      "test-package-dependency\n", log)
+        self.assertIn("Packages that were upgraded: test-package-dependency\n",
+                      log)
+        self.assertNotIn("test-package", self.read_kept_back().split())
+        self.assertEqual(self.ret, 0)
+
+    def test_greedy_only_not_allowed_origin(self):
+        self.set_archive([])
+        self.set_archive([("test-package", "2.0", "")], "lucid-updates")
+        log = self.run_greedy()
+        self.assertNotIn("Packages that may be upgraded", log)
+        self.assertIn("No packages found that can be upgraded unattended "
+                      "and no pending auto-removals", log)
+        self.assertFalse(os.path.exists(self.kept_back))
+        self.assertEqual(self.ret, 0)
+
+    def test_greedy_newer_version_in_not_allowed_origin(self):
+        # the lower version of the allowed origin is still installed
+        self.set_archive([("test-package", "1.5", "")])
+        self.set_archive([("test-package", "2.0", "")], "lucid-updates")
+        log = self.run_greedy()
+        self.assertIn("Packages that may be upgraded: test-package\n", log)
+        self.assertIn("Packages that were upgraded: test-package\n", log)
+        self.assertEqual(self.ret, 0)
+
+    def test_greedy_rebuild_with_the_installed_version(self):
+        # apt upgrades to a rebuild that kept the version, so the version
+        # string alone does not tell if there is an upgrade
+        self.set_archive([("test-package", "1.0", "")])
+        self.set_archive([("test-package", "2.0", "")], "lucid-updates")
+        log = self.run_greedy()
+        self.assertIn("Packages that may be upgraded: test-package\n", log)
+        self.assertEqual(self.ret, 0)
+
+    def test_greedy_allow_downgrade(self):
+        self.edit_status("Package: test-package\nStatus: install ok installed"
+                         "\nArchitecture: all\nVersion: 1.0\n",
+                         "Package: test-package\nStatus: install ok installed"
+                         "\nArchitecture: all\nVersion: 3.0\n")
+        self.set_archive([("test-package", "2.0", "")])
+        self.set_archive([], "lucid-updates")
+        with open(self.apt_conf, "a") as fp:
+            fp.write('Unattended-Upgrade::Allow-downgrade "true";\n')
+        with open(os.path.join(self.rootdir, "etc", "apt", "preferences"),
+                  "w") as fp:
+            fp.write("Package: *\nPin: release a=lucid-security\n"
+                     "Pin-Priority: 1001\n")
+        log = self.run_greedy()
+        self.assertIn("Packages that may be upgraded: test-package\n", log)
+        self.assertIn("Packages that were upgraded: test-package\n", log)
         self.assertEqual(self.ret, 0)
 
     def test_greedy_interrupted(self):

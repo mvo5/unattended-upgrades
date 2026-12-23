@@ -2461,6 +2461,23 @@ def candidate_version_changed(pkg: apt.Package):
                 'Unattended-Upgrade::Allow-downgrade', False))
 
 
+def has_allowed_upgrade(pkg: apt.Package,
+                        allowed_origins: list[str]) -> bool:
+    """Return whether an allowed origin has a version to upgrade pkg to
+
+    ver_in_allowed_origin() is not enough for this: the installed version
+    counts as allowed too.
+    """
+    installed = pkg.installed
+    # with Allow-downgrade the wanted version can be an older one
+    if installed is None or candidate_version_changed(pkg):
+        return True
+    # compare the ids, a rebuild can have the version of the installed one
+    return any(ver >= installed and _version_id(ver) != _version_id(installed)
+               and is_in_allowed_origin(ver, allowed_origins)
+               for ver in pkg.versions)
+
+
 def find_upgrade_candidates(cache: UnattendedUpgradesCache,
                             debug: bool = False,
                             ) -> list[apt.Package]:
@@ -3051,6 +3068,7 @@ def run(options: Options,
     greedy = (options.minimal_upgrade_steps
               and not options.download_only
               and not install_on_shutdown)
+    pkgs_allowed: list[str] = []
 
     with try_nice(20):
         auto_removable = get_auto_removable(cache)
@@ -3063,6 +3081,11 @@ def run(options: Options,
                 if is_pkg_change_allowed(pkg, cache.blacklist,
                                          cache.whitelist,
                                          cache.strict_whitelist)]
+            # only used for the log: do_install() still tries the others, a
+            # failed step makes our pinning effective for the next ones
+            pkgs_allowed = [pkg.name for pkg in pkgs_to_upgrade
+                            if has_allowed_upgrade(
+                                pkg, cache.allowed_origins)]
         else:
             pkgs_to_upgrade = calculate_upgradable_pkgs(cache, options)
         pkgs_to_upgrade.sort(key=lambda p: p.name)
@@ -3198,7 +3221,9 @@ def run(options: Options,
     pkgs = [pkg.name for pkg in pkgs_to_upgrade]
     if greedy:
         # the candidates are only checked step by step in do_install()
-        logging.info(_("Packages that may be upgraded: %s"), " ".join(pkgs))
+        if pkgs_allowed:
+            logging.info(_("Packages that may be upgraded: %s"),
+                         " ".join(sorted(pkgs_allowed)))
     else:
         logging.info(_("Packages that will be upgraded: %s"), " ".join(pkgs))
 
