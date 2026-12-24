@@ -39,6 +39,7 @@ import gettext
 import glob
 import grp
 import inspect
+import itertools
 import io
 from importlib.abc import Loader
 import importlib.util
@@ -392,6 +393,9 @@ class UnattendedUpgradesCache(apt.Cache):
         # id; the ids can change when the cache is reopened, so open() resets
         # this
         self._trusted_memo: dict[int, bool] = {}
+        # the packages get_changes() looks at, set on its first call after
+        # open()
+        self._pkgs_with_versions: list[apt_pkg.Package] | None = None
 
         self.allowed_origins = get_allowed_origins()
         logging.info(_("Allowed origins are: %s"),
@@ -577,6 +581,7 @@ class UnattendedUpgradesCache(apt.Cache):
     def open(self, progress: apt.progress.base.OpProgress | None = None) -> None:
         apt.Cache.open(self, progress)
         self._trusted_memo.clear()
+        self._pkgs_with_versions = None
         # apply pinning generated from unattended-upgrades configuration
         self.apply_pinning(self.pinning_from_config())
 
@@ -631,6 +636,17 @@ class UnattendedUpgradesCache(apt.Cache):
             cached = is_in_allowed_origin(ver, self.allowed_origins)
             self._in_allowed_origin_memo[key] = cached
         return cached
+
+    def get_changes(self) -> list[apt.Package]:
+        """ apt.Cache.get_changes(), but faster: purely virtual packages
+            (without versions) are never marked, so skip them, and let
+            filterfalse() call marked_keep() without a Python loop
+        """
+        if self._pkgs_with_versions is None:
+            self._pkgs_with_versions = [
+                pkg for pkg in self._cache.packages if pkg.has_versions]
+        return [self._rawpkg_to_pkg(pkg) for pkg in itertools.filterfalse(
+            self._depcache.marked_keep, self._pkgs_with_versions)]
 
     def is_trusted_cached(self, ver: apt.package.Version) -> bool:
         """ memoized check that ver comes from at least one trusted origin
