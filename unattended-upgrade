@@ -385,9 +385,9 @@ class UnattendedUpgradesCache(apt.Cache):
         # ver_in_allowed_origin(); the result is deterministic for a run
         self._resolved_candidate_versions: \
             dict[str, apt.package.Version] = {}
-        # memoize is_in_allowed_origin() results; a version's origins and the
-        # allowed_origins list are both constant for a run
-        self._in_allowed_origin_memo: dict[tuple[str, str], bool] = {}
+        # memoize is_in_allowed_origin() results by version id; the ids can
+        # change when the cache is reopened, so open() resets this
+        self._in_allowed_origin_memo: dict[int, bool] = {}
         # memoize whether a version comes from a trusted origin, by version
         # id; the ids can change when the cache is reopened, so open() resets
         # this
@@ -576,6 +576,7 @@ class UnattendedUpgradesCache(apt.Cache):
 
     def open(self, progress: apt.progress.base.OpProgress | None = None) -> None:
         apt.Cache.open(self, progress)
+        self._in_allowed_origin_memo.clear()
         self._trusted_memo.clear()
         # apply pinning generated from unattended-upgrades configuration
         self.apply_pinning(self.pinning_from_config())
@@ -620,16 +621,18 @@ class UnattendedUpgradesCache(apt.Cache):
     def is_in_allowed_origin_cached(
             self, ver: apt.package.Version | None) -> bool:
         """ memoized is_in_allowed_origin(); the result depends only on the
-            version (its origins are fixed) and allowed_origins, both constant
-            for a run, so it is safe to cache by (package name, version)
+            version (its origins are fixed while the cache is open) and
+            allowed_origins, so it is cached by version id
         """
         if ver is None:
             return False
-        key = (ver.package.name, ver.version)
-        cached = self._in_allowed_origin_memo.get(key)
+        key = _version_id(ver)
+        cached = self._in_allowed_origin_memo.get(key) \
+            if key is not None else None
         if cached is None:
             cached = is_in_allowed_origin(ver, self.allowed_origins)
-            self._in_allowed_origin_memo[key] = cached
+            if key is not None:
+                self._in_allowed_origin_memo[key] = cached
         return cached
 
     def is_trusted_cached(self, ver: apt.package.Version) -> bool:
