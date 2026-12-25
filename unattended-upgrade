@@ -1850,6 +1850,51 @@ def map_conf_file(conf_file: str,
         return None
 
 
+def files_without_owner(files: collections.abc.Set[str],
+                        pkgname: str) -> set[str]:
+    """Return the files that are not in any dpkg files list
+
+    pkgname should own them, so its list is read first and the others are
+    only read if something is missing there.
+    """
+    info_dir = glob.escape(os.path.join(
+        os.path.dirname(apt_pkg.config.find("Dir::State::status")), "info"))
+    missing = set(files)
+    for pattern in (pkgname + ".list", pkgname + ":*.list", "*.list"):
+        if not missing:
+            break
+        for files_list in glob.iglob(os.path.join(info_dir, pattern)):
+            try:
+                with open(files_list, encoding="utf-8",
+                          errors="surrogateescape", newline="\n") as f:
+                    missing.difference_update(line.rstrip("\n") for line in f)
+            except OSError as e:
+                logging.warning("cannot read %s: %s", files_list, e)
+            if not missing:
+                break
+    return missing
+
+
+def dpkg_answers_conffile_prompts() -> bool:
+    """Return True if dpkg is configured to not ask about conffiles
+
+    Unlike dpkg_conffile_prompt() this asks dpkg itself, so it includes
+    dpkg.cfg and --force-confdef.
+    """
+    cmd = [apt_pkg.config.find_file("Dir::Bin::dpkg", "dpkg")]
+    cmd += apt_pkg.config.value_list("DPkg::Options") + ["--force-help"]
+    try:
+        out = subprocess.run(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            env=dict(os.environ, LC_ALL="C"), universal_newlines=True).stdout
+    except OSError as e:
+        logging.warning("cannot run %s: %s", cmd, e)
+        return False
+    enabled = out.partition("Currently enabled options:")[2]
+    return not {"confold", "confnew", "confdef"}.isdisjoint(
+        enabled.strip().split(","))
+
+
 # prefix is *only* needed for the build-in tests
 def conffile_prompt(destFile: str, prefix: str = "") -> bool:
     logging.debug("check_conffile_prompt(%s)" % destFile)
@@ -1888,6 +1933,15 @@ def conffile_prompt(destFile: str, prefix: str = "") -> bool:
     # Conffiles:
     #  /etc/bash_completion.d/m-a c7780fab6b14d75ca54e11e992a6c11c
     dpkg_status_conffiles = {}
+    recorded = {line.split()[0] for line in conffiles.splitlines()
+                if line.strip()}
+    # dpkg does not ask if the conffile is now a symlink or a directory
+    without_owner = files_without_owner(
+        {f for f in recorded & pkg_conffiles
+         if not os.path.islink(prefix + f) and not os.path.isdir(prefix + f)},
+        pkgname)
+    if without_owner and dpkg_answers_conffile_prompts():
+        without_owner = set()
     for line in conffiles.splitlines():
         # ignore empty lines
         line = line.strip()
@@ -1912,6 +1966,12 @@ def conffile_prompt(destFile: str, prefix: str = "") -> bool:
         if not new_conf_file:
             logging.debug("%s not in package conffiles %s" % (
                 conf_file, pkg_conffiles))
+            continue
+        # dpkg uses the recorded md5 only if a package owns the file, with
+        # a damaged files list it is a new conffile (LP: #2068683)
+        if conf_file in without_owner:
+            logging.debug("conffile %s is not in any dpkg files list",
+                          conf_file)
             continue
         # record for later
         dpkg_status_conffiles[conf_file] = md5
