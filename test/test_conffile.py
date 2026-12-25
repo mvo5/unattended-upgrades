@@ -167,6 +167,146 @@ No really.
         self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
                         "conffile prompt detection incorrect")
 
+    def write_files_list(self, name, paths):
+        path = os.path.join(self.rootdir, "var/lib/dpkg/info", name + ".list")
+        with open(path, "w") as fp:
+            fp.write("".join(p + "\n" for p in paths))
+
+    def remove_files_list(self, name):
+        os.remove(os.path.join(
+            self.rootdir, "var/lib/dpkg/info", name + ".list"))
+
+    def restore_shipped_conffile(self):
+        # /etc/configuration-file as recorded in the dpkg status
+        self.write_root_file_from_deb(
+            "/etc/configuration-file",
+            os.path.join(self.packagedir, "conf-test-package_1.0.deb"),
+            "etc/configuration-file")
+
+    def test_prompt_for_unmodified_conffile_without_owner(self):
+        # dpkg ignores the recorded md5 when no package owns the file and
+        # asks as if the conffile was new (LP: #2068683)
+        self.restore_shipped_conffile()
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        self.assertFalse(conffile_prompt(test_pkg, prefix=self.rootdir),
+                         "conffile prompt detection incorrect")
+        for paths in (["/.", "/etc", "/etc/configuration-file2"],
+                      ["/.", "/etc", "/etc/configuration-file.d"],
+                      []):
+            with self.subTest(paths=paths):
+                self.write_files_list("test-package", paths)
+                self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
+                                "conffile prompt detection incorrect")
+        self.remove_files_list("test-package")
+        self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
+                        "conffile prompt detection incorrect")
+
+    def test_prompt_for_modified_conffile_without_owner(self):
+        # the package does not change the conffile, that is only enough to
+        # avoid the prompt when dpkg uses the recorded md5
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.0.deb")
+        self.remove_files_list("test-package")
+        self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
+                        "conffile prompt detection incorrect")
+
+    def test_no_prompt_without_owner_when_dpkg_does_not_ask(self):
+        self.remove_files_list("test-package")
+        # same content as in the deb
+        self.restore_shipped_conffile()
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.0.deb")
+        self.assertFalse(conffile_prompt(test_pkg, prefix=self.rootdir),
+                         "conffile prompt detection incorrect")
+        # no file, it is installed like any new conffile
+        os.remove(os.path.join(self.rootdir, "etc/configuration-file"))
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        self.assertFalse(conffile_prompt(test_pkg, prefix=self.rootdir),
+                         "conffile prompt detection incorrect")
+
+    def test_no_prompt_when_another_files_list_has_the_conffile(self):
+        # "Multi-Arch: same" packages have the architecture in the name of
+        # the list, and dpkg accepts any package as the owner
+        self.restore_shipped_conffile()
+        self.remove_files_list("test-package")
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        for name in ("test-package:amd64", "other-package"):
+            with self.subTest(name=name):
+                self.write_files_list(
+                    name, ["/.", "/etc", "/etc/configuration-file"])
+                self.assertFalse(
+                    conffile_prompt(test_pkg, prefix=self.rootdir),
+                    "conffile prompt detection incorrect")
+                self.remove_files_list(name)
+
+    def test_no_prompt_without_owner_for_symlink_or_directory(self):
+        self.remove_files_list("test-package")
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.0.deb")
+        path = os.path.join(self.rootdir, "etc/configuration-file")
+        os.rename(path, path + ".real")
+        os.symlink(path + ".real", path)
+        self.assertFalse(conffile_prompt(test_pkg, prefix=self.rootdir),
+                         "conffile prompt detection incorrect")
+        os.remove(path)
+        os.mkdir(path)
+        self.assertFalse(conffile_prompt(test_pkg, prefix=self.rootdir),
+                         "conffile prompt detection incorrect")
+
+    def fake_dpkg_force_help(self, enabled):
+        with open(apt_pkg.config.find_file("Dir::Bin::Dpkg"), "w") as fp:
+            fp.write("#!/bin/sh\necho 'dpkg forcing options:'\n"
+                     "echo '  [!] confold  Always use the old config files'\n"
+                     "echo\necho 'Currently enabled options:'\n"
+                     "echo ' %s'\n" % enabled)
+
+    def test_no_prompt_without_owner_when_dpkg_does_not_prompt(self):
+        # e.g. force-confold in /etc/dpkg/dpkg.cfg.d
+        self.restore_shipped_conffile()
+        self.remove_files_list("test-package")
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        for enabled, prompt in (
+                ("security-mac,downgrade", True),
+                ("security-mac,confask", True),
+                ("security-mac,confold", False),
+                ("confnew,downgrade", False),
+                ("confdef", False)):
+            with self.subTest(enabled=enabled):
+                self.fake_dpkg_force_help(enabled)
+                self.assertEqual(
+                    conffile_prompt(test_pkg, prefix=self.rootdir), prompt)
+
+    def test_prompt_without_owner_when_dpkg_can_not_be_run(self):
+        self.restore_shipped_conffile()
+        self.remove_files_list("test-package")
+        os.remove(apt_pkg.config.find_file("Dir::Bin::Dpkg"))
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        with self.assertLogs(level="WARNING"):
+            self.assertTrue(conffile_prompt(test_pkg, prefix=self.rootdir),
+                            "conffile prompt detection incorrect")
+
+    def test_dpkg_is_only_asked_without_owner(self):
+        test_pkg = os.path.join(self.packagedir, "conf-test-package_1.1.deb")
+        with patch.object(unattended_upgrade, "dpkg_answers_conffile_prompts",
+                          side_effect=AssertionError):
+            conffile_prompt(test_pkg, prefix=self.rootdir)
+
+    def test_files_lists_of_other_packages_are_only_read_if_needed(self):
+        opened = []
+
+        def fake_open(path, *args, **kwargs):
+            opened.append(os.path.basename(path))
+            return open(path, *args, **kwargs)
+
+        with patch.object(unattended_upgrade, "open", fake_open, create=True):
+            self.assertEqual(unattended_upgrade.files_without_owner(
+                {"/etc/configuration-file"}, "test-package"), set())
+        self.assertEqual(opened, ["test-package.list"])
+
+    def test_files_list_with_non_utf8_names(self):
+        with open(os.path.join(self.rootdir, "var/lib/dpkg/info",
+                               "test-package.list"), "wb") as fp:
+            fp.write(b"/usr/share/caf\xe9\n/etc/configuration-file\n")
+        self.assertEqual(unattended_upgrade.files_without_owner(
+            {"/etc/configuration-file"}, "test-package"), set())
+
     def test_xz_compression(self):
         test_pkg = os.path.join(self.packagedir, "conf-test-xz_1.0_all.deb")
         self.assertFalse(
