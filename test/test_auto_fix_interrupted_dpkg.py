@@ -65,6 +65,7 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
         with open(self.journal, "w"):
             pass
         self.dpkg_calls = []
+        self.dpkg_script = "echo 'Setting up test-package (1.0) ...'"
 
     def frontend_lock_is_free(self):
         return subprocess.call(
@@ -72,12 +73,13 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
 
     def fake_dpkg(self, cmd, *args, **kwargs):
         if cmd[0] != "dpkg":
-            return self.check_output(cmd, *args, **kwargs)
+            return self.subprocess_run(cmd, *args, **kwargs)
         self.dpkg_calls.append(
             (cmd, kwargs.get("env", {}).get("DPKG_FRONTEND_LOCKED"),
              self.frontend_lock_is_free()))
         os.unlink(self.journal)
-        return "Setting up test-package (1.0) ...\n"
+        return self.subprocess_run(
+            ["sh", "-c", self.dpkg_script], *args, **kwargs)
 
     def run_main_with_real_locks(self, options):
         # use the real dpkg locks of the fake root, like on a real system;
@@ -116,8 +118,8 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
         options = MockOptions()
         options.dry_run = dry_run
         options.download_only = download_only
-        self.check_output = subprocess.check_output
-        with patch.object(unattended_upgrade.subprocess, "check_output",
+        self.subprocess_run = subprocess.run
+        with patch.object(unattended_upgrade.subprocess, "run",
                           side_effect=self.fake_dpkg):
             self.ret = self.run_main_with_real_locks(options)
         with open(self.log) as fp:
@@ -134,6 +136,41 @@ Unattended-Upgrade::Skip-Updates-On-Metered-Connections "false";
         self.assertNotIn("Lock could not be acquired", log)
         self.assertIn("Packages that were upgraded: test-package", log)
         self.assertEqual(self.ret, 0)
+
+    def check_dirty_journal_fixed(self, output):
+        log = self.run_uu()
+        self.assertEqual(len(self.dpkg_calls), 1)
+        self.assertIn("dpkg --configure -a output:\n" + output, log)
+        self.assertIn("Packages that were upgraded: test-package", log)
+        self.assertEqual(self.ret, 0)
+
+    def test_dirty_journal_dpkg_error(self):
+        self.dpkg_script = "echo 'dpkg: error processing' >&2; exit 1"
+        self.check_dirty_journal_fixed("dpkg: error processing\n")
+
+    def test_dirty_journal_invalid_utf8(self):
+        self.dpkg_script = r"printf 'caff\350\n'"
+        self.check_dirty_journal_fixed("caff\ufffd\n")
+
+    def test_dirty_journal_background_process(self):
+        # a daemon started by a maintainer script
+        done = os.path.join(self.tempdir, "done")
+        self.dpkg_script = "(sleep 10; touch %s) & echo started" % done
+        self.check_dirty_journal_fixed("started\n")
+        self.assertFalse(os.path.exists(done))
+
+    def test_dirty_journal_stdin(self):
+        # a maintainer script must not read what is typed in the terminal
+        stdin = os.dup(0)
+        self.addCleanup(os.close, stdin)
+        self.addCleanup(os.dup2, stdin, 0)
+        r, w = os.pipe()
+        os.write(w, b"typed\n")
+        os.close(w)
+        os.dup2(r, 0)
+        os.close(r)
+        self.dpkg_script = "read answer; echo \"answer: '$answer'\""
+        self.check_dirty_journal_fixed("answer: ''\n")
 
     def test_dirty_journal_another_package_manager(self):
         # a running package manager has entries in the journal too, it

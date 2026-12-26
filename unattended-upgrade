@@ -57,6 +57,7 @@ import subprocess
 import sys
 import syslog
 import tarfile
+import tempfile
 
 from collections import defaultdict, namedtuple
 from datetime import date
@@ -947,13 +948,17 @@ def fix_interrupted_dpkg(options: Options, install_on_shutdown: bool) -> None:
     env = os.environ.copy()
     env["DPKG_FRONTEND_LOCKED"] = "1"
     try:
-        output = subprocess.check_output(
-            ["dpkg", "--force-confold", "--configure", "-a"],
-            env=env,
-            stderr=subprocess.STDOUT,
-            universal_newlines=True)
-    except subprocess.CalledProcessError as e:
-        output = e.output
+        # stdin and output like in LogInstallProgress: a daemon started by a
+        # maintainer script would keep a pipe open and block the run
+        with tempfile.TemporaryFile("w+", errors="replace") as f:
+            subprocess.run(
+                ["dpkg", "--force-confold", "--configure", "-a"],
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=f,
+                stderr=subprocess.STDOUT)
+            f.seek(0)
+            output = f.read()
     finally:
         os.close(lockfd)
     logging.warning(_("dpkg --configure -a output:\n%s"), output)
