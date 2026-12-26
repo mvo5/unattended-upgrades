@@ -2102,6 +2102,8 @@ def send_summary_mail(pkgs: list[str],
                       mem_log: StringIO | None,
                       dpkg_log_content: str,
                       rootdir: str = "/",
+                      reboot_plan: tuple[bool, collections.abc.Set[str]]
+                      | None = None,
                       ) -> None:
     """ send mail (if configured in Unattended-Upgrade::Mail) """
     to_email = apt_pkg.config.find("Unattended-Upgrade::Mail", "")
@@ -2147,6 +2149,18 @@ def send_summary_mail(pkgs: list[str],
         body += _(
             "Warning: A reboot is required to complete this upgrade, "
             "or a previous one.\n\n")
+        if reboot_plan is not None:
+            reboot, users = reboot_plan
+            if reboot:
+                body += _("Automatic reboot: scheduled for %s") % (
+                    apt_pkg.config.find(
+                        "Unattended-Upgrade::Automatic-Reboot-Time", "now"))
+            elif users:
+                body += _("Automatic reboot: skipped, logged in: %s") % (
+                    ", ".join(sorted(users)))
+            else:
+                body += _("Automatic reboot: disabled")
+            body += "\n\n"
         try:
             with open(REBOOT_REQUIRED_PKGS_FILE) as fp:
                 reboot_required_pkgs = list(dict.fromkeys(
@@ -2367,22 +2381,23 @@ def schedule_shutdown() -> None:
         logging.error("Failed to issue shutdown: %s", e)
 
 
-def reboot_if_requested_and_needed() -> None:
-    """auto-reboot (if required and the config for this is set)"""
+def get_reboot_plan() -> tuple[bool, collections.abc.Set[str]]:
+    """Return whether reboot_if_requested_and_needed() is going to reboot
+       and, if not, the logged in users that block the reboot (none when
+       no reboot is required or the automatic reboot is disabled)
+    """
     if not os.path.exists(REBOOT_REQUIRED_FILE):
-        return
+        return False, set()
     if not apt_pkg.config.find_b(
             "Unattended-Upgrade::Automatic-Reboot", False):
-        return
+        return False, set()
     # see if we need to check for logged in users
     reboot_with_users = apt_pkg.config.find_b(
         "Unattended-Upgrade::Automatic-Reboot-WithUsers", True)
 
-    # If we ignore logged in users for reboots, we can exit early after
-    # scheduling a reboot
+    # If we ignore logged in users for reboots, we can exit early
     if reboot_with_users:
-        schedule_shutdown()
-        return
+        return True, set()
 
     reboot_with_sysusers = apt_pkg.config.find_b(
         "Unattended-Upgrade::Automatic-Reboot-WithSystemUsers", True)
@@ -2395,25 +2410,33 @@ def reboot_if_requested_and_needed() -> None:
     users -= nonblocking_users
     sysusers -= nonblocking_users
 
-    real_users = users - sysusers
-
     # Reboots with logged in users are disallowed at this point, but check
     # whether system users block reboot
-    if reboot_with_sysusers:
-        if not real_users:
-            schedule_shutdown()
-        else:
-            msg = gettext.ngettext(
-                "Found %s, but not rebooting because non-system user %s is logged in." % (  # noqa: E501
-                    REBOOT_REQUIRED_FILE, real_users),
-                "Found %s, but not rebooting because non-system user %s are logged in." % (  # noqa: E501
-                    REBOOT_REQUIRED_FILE, real_users),
-                len(real_users))
-            logging.warning(msg)
+    blocking_users = users - sysusers if reboot_with_sysusers else users
+    return not blocking_users, blocking_users
+
+
+def reboot_if_requested_and_needed(
+        plan: tuple[bool, collections.abc.Set[str]] | None = None) -> None:
+    """auto-reboot (if required and the config for this is set), as
+       planned by get_reboot_plan()
+    """
+    reboot, users = plan if plan is not None else get_reboot_plan()
+    if reboot:
+        schedule_shutdown()
+        return
+    if not users:
         return
 
-    if not users:
-        schedule_shutdown()
+    if apt_pkg.config.find_b(
+            "Unattended-Upgrade::Automatic-Reboot-WithSystemUsers", True):
+        msg = gettext.ngettext(
+            "Found %s, but not rebooting because non-system user %s is logged in." % (  # noqa: E501
+                REBOOT_REQUIRED_FILE, users),
+            "Found %s, but not rebooting because non-system user %s are logged in." % (  # noqa: E501
+                REBOOT_REQUIRED_FILE, users),
+            len(users))
+        logging.warning(msg)
         return
 
     msg = gettext.ngettext(
@@ -2903,6 +2926,15 @@ def main(options: Options, rootdir: str = "/") -> int:
             update_kept_pkgs_file(res.pkgs_kept_back,
                                   os.path.join(rootdir, KEPT_PACKAGES_FILE))
 
+        # decide about the reboot once, before the mail that reports it
+        reboot_plan = None
+        if res.update_stamp and not options.dry_run:
+            try:
+                reboot_plan = get_reboot_plan()
+            except Exception:
+                # reboot_if_requested_and_needed() fails again after the mail
+                pass
+
         if res.result_str and not options.dry_run:
             # there is some meaningful result which is worth an email
             log_content = get_dpkg_log_content(logfile_dpkg,
@@ -2910,7 +2942,7 @@ def main(options: Options, rootdir: str = "/") -> int:
             send_summary_mail(res.pkgs, res.success, res.result_str,
                               res.pkgs_kept_back, res.pkgs_removed,
                               res.pkgs_kept_installed, mem_log,
-                              log_content, rootdir)
+                              log_content, rootdir, reboot_plan)
             # report results to any plugin
             plugin_manager.postrun(res, mem_log, log_content)
 
@@ -2919,7 +2951,7 @@ def main(options: Options, rootdir: str = "/") -> int:
             write_stamp_file()
             if not options.dry_run:
                 # check if the user wants a reboot
-                reboot_if_requested_and_needed()
+                reboot_if_requested_and_needed(reboot_plan)
         os.close(shutdown_lock)
         if res.success:
             return 0
